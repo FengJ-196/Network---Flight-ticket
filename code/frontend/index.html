@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Search flights, book with your balance, and manage your tickets.">
+  <title>FlightTicket · Find flights</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#flights" data-view="flights">
+        <span class="brand-symbol" aria-hidden="true">✈</span>
+        <span>Flight<span class="brand-accent">Ticket</span></span>
+      </a>
+      <nav class="navigation" aria-label="Main navigation">
+        <button class="nav-button active" type="button" data-view="flights" aria-current="page">Find flights</button>
+        <button class="nav-button" type="button" data-view="bookings">My bookings</button>
+        <button class="nav-button" type="button" data-view="notifications">Notifications <span id="notification-count" class="nav-count" hidden></span></button>
+        <button class="nav-button" type="button" data-view="admin" id="admin-nav" hidden>Flight updates</button>
+      </nav>
+      <div class="topbar-actions">
+        <span class="connection" id="connection" data-status="loading"><span class="connection-dot"></span><span id="connection-label">Connecting</span></span>
+        <button class="button button-outline account-button" id="account-button" type="button" data-action="account">Sign in</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section id="view-flights" class="view">
+      <div class="hero">
+        <div class="hero-content">
+          <span class="hero-label"><span aria-hidden="true">✈</span> VIETNAM DOMESTIC FLIGHTS</span>
+          <h1>Find your next<br>flight.</h1>
+          <p>Compare fares across airlines and book with your account balance.</p>
+        </div>
+        <div class="hero-image" aria-hidden="true"></div>
+      </div>
+
+      <form id="search-form" class="search-panel">
+        <div class="search-panel-top">
+          <fieldset class="trip-toggle">
+            <legend class="visually-hidden">Trip type</legend>
+            <label><input type="radio" name="trip" value="one-way" checked><span>One way</span></label>
+            <label><input type="radio" name="trip" value="round-trip"><span>Round trip</span></label>
+          </fieldset>
+          <span class="search-timezone">Vietnam time <span>UTC+7</span></span>
+        </div>
+        <div class="search-fields">
+          <label class="field"><span>From</span><select name="origin" required>
+            <option value="HAN">HAN · Hanoi</option><option value="SGN">SGN · Ho Chi Minh City</option>
+          </select></label>
+          <button class="swap" type="button" data-action="swap" aria-label="Swap origin and destination" title="Swap airports">⇄</button>
+          <label class="field"><span>To</span><select name="destination" required>
+            <option value="SGN">SGN · Ho Chi Minh City</option><option value="HAN">HAN · Hanoi</option>
+          </select></label>
+          <label class="field"><span>Departure</span><input type="date" name="departDate" required></label>
+          <label class="field return-field" id="return-field" hidden><span>Return</span><input type="date" name="returnDate"></label>
+          <label class="field"><span>Travelers</span><select name="passengers" required>
+            <option value="1">1 traveler</option><option value="2">2 travelers</option><option value="3">3 travelers</option>
+            <option value="4">4 travelers</option><option value="5">5 travelers</option><option value="6">6 travelers</option>
+            <option value="7">7 travelers</option><option value="8">8 travelers</option><option value="9">9 travelers</option>
+          </select></label>
+          <label class="field"><span>Cabin</span><select name="seatClass" required>
+            <option value="ECONOMY">Economy</option><option value="PREMIUM_ECONOMY">Premium economy</option><option value="BUSINESS">Business</option>
+          </select></label>
+          <button class="button button-primary search-button" type="submit"><span class="search-icon" aria-hidden="true"></span>Search</button>
+        </div>
+        <p class="inline-feedback" id="search-feedback" role="alert" hidden></p>
+      </form>
+
+      <section class="results" aria-labelledby="results-heading">
+        <div class="section-header">
+          <div>
+            <h2 id="results-heading">Available flights</h2>
+            <p class="muted" id="results-summary">Search by route and date to see available fares.</p>
+          </div>
+          <div class="results-actions">
+            <button class="button button-outline" type="button" id="compare-button" data-action="compare" disabled>Compare</button>
+            <label class="sort"><span class="visually-hidden">Sort flights</span><select id="sort-flights">
+              <option value="price">Lowest fare</option><option value="departure">Earliest departure</option><option value="duration">Shortest flight</option>
+            </select></label>
+          </div>
+        </div>
+        <div id="leg-controls" class="leg-controls" hidden>
+          <button type="button" class="leg-tab active" data-action="outbound">Outbound</button>
+          <button type="button" class="leg-tab" data-action="inbound">Return</button>
+          <span id="leg-status" class="muted"></span>
+        </div>
+        <div id="flight-results" class="results-list" aria-live="polite"></div>
+      </section>
+    </section>
+
+    <section id="view-bookings" class="view secondary-view" hidden>
+      <div class="section-header"><div><h1>My bookings</h1><p class="muted">View your itinerary, download a ticket, or manage a reservation.</p></div>
+        <button type="button" class="button button-outline" data-action="refresh-bookings" id="refresh-bookings" hidden>Refresh</button></div>
+      <div id="bookings-list" class="results-list" aria-live="polite"></div>
+    </section>
+
+    <section id="view-notifications" class="view secondary-view" hidden>
+      <div class="section-header"><div><h1>Notifications</h1><p class="muted">Delays, schedule changes, and cancellations for your flights.</p></div>
+        <button type="button" class="button button-outline" data-action="refresh-notifications" id="refresh-notifications" hidden>Refresh</button></div>
+      <div id="notifications-list" class="results-list" aria-live="polite"></div>
+    </section>
+
+    <section id="view-admin" class="view secondary-view" hidden>
+      <div class="section-header"><div><h1>Flight updates</h1><p class="muted">Update a flight and notify customers with an affected booking.</p></div></div>
+      <form id="admin-form" class="content-card stacked-form">
+        <label class="field"><span>Flight ID</span><input name="flightId" placeholder="F1002" maxlength="64" required></label>
+        <label class="field"><span>Action</span><select name="action"><option value="DELAY">Delay flight</option><option value="RESCHEDULE">Reschedule flight</option><option value="CANCEL">Cancel flight</option></select></label>
+        <label class="field" id="delay-field"><span>Delay in minutes</span><input name="delayMinutes" type="number" min="1" max="10080" value="30" required></label>
+        <div class="field-grid" id="schedule-fields" hidden>
+          <label class="field"><span>New departure (Vietnam time)</span><input name="newDepartAt" type="datetime-local"></label>
+          <label class="field"><span>New arrival (Vietnam time)</span><input name="newArriveAt" type="datetime-local"></label>
+        </div>
+        <label class="field"><span>Reason <small>optional</small></span><textarea name="reason" maxlength="240" rows="2" placeholder="Reason shown to passengers"></textarea></label>
+        <div class="form-actions"><button type="submit" class="button button-primary" id="admin-submit">Apply flight update</button></div>
+        <p class="inline-feedback" role="alert" hidden></p>
+      </form>
+      <div id="admin-result" aria-live="polite"></div>
+    </section>
+  </main>
+
+  <footer class="footer"><span>FlightTicket</span><span>Domestic routes · Fares in VND</span></footer>
+  <dialog id="modal" aria-labelledby="modal-title"><div id="modal-content"></div></dialog>
+  <div id="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>
