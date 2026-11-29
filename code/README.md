@@ -5,7 +5,7 @@ The server and terminal client implement the 13 requests and the live `NOTIFY` m
 | Directory | Contents |
 | --- | --- |
 | `client/` | Interactive prompts, request correlation, live notifications, and local ticket export |
-| `server/` | TCP listener, request handlers, SQLite storage, TX/RX logging, and SMTP delivery worker |
+| `server/` | TCP listener, request handlers, SQLite storage, TX/RX logging, and Gmail delivery worker |
 | `common/` | TCP framing, JSON, timestamps, and password and token primitives |
 | `frontend/` | Browser client and local HTTP-to-TCP bridge |
 
@@ -61,22 +61,32 @@ The built-in ImageGen tool generated [the banner image](frontend/hero.png) with 
 
 > Wide cinematic editorial travel photograph for the right half of a flight search dashboard hero. A single clean white commercial passenger airplane, three-quarter side view, in clear flight above the green karst islands and turquoise water of Ha Long Bay, Vietnam. The aircraft is in the upper-right center of the composition with its nose pointed right, framed far enough away to see both wings and the entire fuselage. Bright soft early morning sunlight, ivory cloud wisps, muted jade green and aquamarine water, airy pale cream sky. Beautiful natural film color, realistic aircraft anatomy and believable terrain, polished premium travel photography, horizontal landscape. Keep the main plane and the karst islands readable in a wide horizontal crop. No lettering, no logo or branding on the plane, no watermark, no typography.
 
-## E-ticket email
+## E-ticket email with Gmail OAuth
 
-The server stores an email job in the same transaction as the purchase. To enable delivery, put an SMTP configuration named `smtp.conf` in the server working directory, set `FLIGHT_SMTP_FROM` to the authorized sender, and restart the server. The worker uses `curl.exe` on Windows and `curl` on POSIX. This example uses provider placeholders.
+The C server stores an email job in the purchase transaction. Its Node.js 20+ helper sends mail through the Gmail API using the `gmail.send` scope. Google also supplies the authorized account's verified email address for the sender field.
 
-```text
-url = "smtp://smtp.your-provider.example:587"
-ssl-reqd
-user = "sender@your-domain.example:provider-app-password"
-```
+OAuth authorization is stored outside the checkout in `%LOCALAPPDATA%\FlightTicket\gmail-oauth.json` on Windows, or `$XDG_CONFIG_HOME/FlightTicket/gmail-oauth.json` on POSIX (`~/.config/FlightTicket/gmail-oauth.json` by default). You can override the path with `FLIGHT_GMAIL_PROFILE` in the environment used by the server and authorization helper. Point it to a private location outside the checkout. Each developer authorizes their own sending account locally.
+
+1. Enable the [Gmail API](https://console.cloud.google.com/apis/library/gmail.googleapis.com) for the same Google Cloud project as the [Desktop app OAuth client](https://console.cloud.google.com/auth/clients). If the app is External and in Testing, add the sending Gmail account under [Audience → Test users](https://console.cloud.google.com/auth/audience). Google expires this testing authorization after seven days. [Google Auth Platform audience settings](https://support.google.com/cloud/answer/15549945)
+2. Download the Desktop client's JSON and keep it outside the checkout. From the repository root, pass its local path to the authorization helper.
 
 ```powershell
-$env:FLIGHT_SMTP_FROM = 'sender@your-domain.example'
-..\build\make\flight_server.exe 127.0.0.1 9000 flight.db
+node .\code\server\gmail.mjs authorize 'C:\path\to\client_secret.json' --open
 ```
 
-Use an email address you can access when registering the demo customer. After booking, compare the email's booking and e-ticket codes with the client response. The SQLite email queue keeps pending jobs across restarts. The worker retries failed deliveries up to five total attempts. A `SENT` job means the SMTP server accepted it. Verify actual receipt in the destination inbox for the course demonstration.
+3. Choose the intended sending Gmail account in the browser. On Google's consent screen, select the permission to **send email on your behalf**, then continue. The helper saves the authorization in your user profile. PowerShell prints the link if you need to open it manually.
+4. Start the rebuilt C server from the directory containing your demo database. For `code/runtime/local-demo/` on Windows, run the following commands from the repository root.
+
+```powershell
+Set-Location .\code\runtime\local-demo
+..\..\build\make\flight_server.exe 127.0.0.1 9000 flight.db
+```
+
+The worker refreshes its access token as needed and picks up pending jobs once the initial authorization is saved. Expired or rejected authorization pauses delivery and leaves the current job queued. To renew authorization, run `node .\code\server\gmail.mjs authorize --open` from the repository root and restart the server. Other delivery failures are retried up to five total attempts.
+
+To migrate an existing authorization, run the helper with `migrate` from the working directory containing `google-oauth-client.json` and `gmail-oauth-token.json`. The command preserves an existing user profile. After moving the authorization to the profile, you can remove the old copies. The repository also ignores the expected credential filenames and the entire `code/runtime/` directory.
+
+A `SENT` job means Gmail returned a message ID. Verify actual receipt in the destination inbox by searching for the booking code and comparing the e-ticket code with the booking.
 
 ## Protocol decisions
 

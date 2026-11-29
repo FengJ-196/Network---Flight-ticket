@@ -3,8 +3,15 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#ifdef _WIN32
+#include <wchar.h>
+#else
+#include <sys/wait.h>
+#endif
 
 enum { MAX_ATTEMPTS = 5 };
+typedef enum { MAIL_SENT, MAIL_RETRY, MAIL_AUTH_NEEDED } Delivery;
 
 typedef struct {
     long long id;
@@ -14,7 +21,7 @@ typedef struct {
 
 typedef struct {
     Store *store;
-    char sender[255];
+    Buffer command;
 } MailWorker;
 
 static bool next_job(Store *store, MailJob *job)
@@ -37,70 +44,153 @@ static bool next_job(Store *store, MailJob *job)
     return found;
 }
 
-static bool smtp_send(const char *sender, const MailJob *job)
+static bool readable(const char *path)
 {
-    /* The address check permits only shell-safe mailbox characters. Credentials stay in smtp.conf. */
-    if (!email_address(sender) || !email_address(job->recipient)) return false;
-    char command[720];
+    FILE *file = fopen(path, "rb");
+    if (!file) return false;
+    fclose(file);
+    return true;
+}
+
+static bool have_authorization(void)
+{
 #ifdef _WIN32
-    const char *curl = "curl.exe";
+    const wchar_t *profile = _wgetenv(L"FLIGHT_GMAIL_PROFILE");
+    wchar_t *default_path = NULL;
+    if (!profile || !*profile) {
+        const wchar_t *directory = _wgetenv(L"LOCALAPPDATA");
+        const wchar_t *suffix = L"/FlightTicket/gmail-oauth.json";
+        if (!directory || !*directory) {
+            directory = _wgetenv(L"USERPROFILE");
+            suffix = L"/AppData/Local/FlightTicket/gmail-oauth.json";
+        }
+        if (!directory || !*directory) return false;
+        size_t length = wcslen(directory) + wcslen(suffix) + 1;
+        default_path = malloc(length * sizeof(*default_path));
+        if (!default_path) return false;
+        swprintf(default_path, length, L"%ls%ls", directory, suffix);
+        profile = default_path;
+    }
+    FILE *file = _wfopen(profile, L"rb");
+    free(default_path);
+    if (!file) return false;
+    fclose(file);
+    return true;
 #else
-    const char *curl = "curl";
+    const char *profile = getenv("FLIGHT_GMAIL_PROFILE");
+    if (profile && *profile) return readable(profile);
+    const char *directory = getenv("XDG_CONFIG_HOME");
+    const char *suffix = "/FlightTicket/gmail-oauth.json";
+    if (!directory || !*directory) {
+        directory = getenv("HOME");
+        suffix = "/.config/FlightTicket/gmail-oauth.json";
+    }
+    if (!directory || !*directory) return false;
+    Buffer path = {0};
+    buffer_format(&path, "%s%s", directory, suffix);
+    bool configured = !path.failed && readable(path.text);
+    buffer_free(&path);
+    return configured;
 #endif
-    snprintf(command, sizeof(command), "%s --disable --config smtp.conf --silent --show-error "
-             "--connect-timeout 8 --max-time 20 --mail-from \"%s\" --mail-rcpt \"%s\" --upload-file -",
-             curl, sender, job->recipient);
+}
+
+static bool mail_command(Buffer *command)
+{
+    /* Only the build's script path reaches the shell. Ticket data goes through stdin. */
+    const char *script = FLIGHT_GMAIL_SCRIPT;
+    if (strpbrk(script, "\r\n")) return false;
 #ifdef _WIN32
-    FILE *pipe = _popen(command, "wb");
+    if (strpbrk(script, "\"%!")) return false;
+    buffer_format(command, "node.exe \"%s\" send", script);
 #else
-    FILE *pipe = popen(command, "w");
+    buffer_add(command, "node '");
+    for (const char *p = script; *p; ++p) {
+        if (*p == '\'') buffer_add(command, "'\\''");
+        else buffer_bytes(command, p, 1);
+    }
+    buffer_add(command, "' send");
 #endif
-    if (!pipe) return false;
-    bool written = fprintf(pipe, "From: %s\r\nTo: %s\r\nSubject: Your flight e-ticket %s\r\n"
-                           "MIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n"
-                           "\r\nBooking code: %s\r\nE-ticket code: %s\r\n",
-                           sender, job->recipient, job->booking, job->booking, job->ticket) > 0 && fflush(pipe) == 0;
+    return !command->failed;
+}
+
+static Delivery gmail_send(const Buffer *command, const MailJob *job)
+{
+    Buffer payload = {0};
+    buffer_add(&payload, "{\"recipient\":");
+    buffer_string(&payload, job->recipient);
+    buffer_add(&payload, ",\"booking\":");
+    buffer_string(&payload, job->booking);
+    buffer_add(&payload, ",\"ticket\":");
+    buffer_string(&payload, job->ticket);
+    buffer_add(&payload, "}");
+    if (payload.failed) {
+        buffer_free(&payload);
+        return MAIL_RETRY;
+    }
+#ifdef _WIN32
+    FILE *pipe = _popen(command->text, "wb");
+#else
+    FILE *pipe = popen(command->text, "w");
+#endif
+    if (!pipe) {
+        buffer_free(&payload);
+        return MAIL_RETRY;
+    }
+    bool written = fwrite(payload.text, 1, payload.length, pipe) == payload.length && fflush(pipe) == 0;
+    buffer_free(&payload);
 #ifdef _WIN32
     int status = _pclose(pipe);
 #else
     int status = pclose(pipe);
+    if (status != -1 && WIFEXITED(status)) status = WEXITSTATUS(status);
+    else status = -1;
 #endif
-    return written && status == 0;
+    if (status == 2 || status == 127 || status == 9009) return MAIL_AUTH_NEEDED;
+    return written && status == 0 ? MAIL_SENT : MAIL_RETRY;
 }
 
 static void *deliver_mail(void *argument)
 {
     MailWorker *worker = argument;
     Store *store = worker->store;
+    while (!have_authorization()) sleep_ms(1000);
     for (;;) {
         MailJob job;
         if (!next_job(store, &job)) {
             sleep_ms(1000);
             continue;
         }
-        bool sent = smtp_send(worker->sender, &job);
+        Delivery result = gmail_send(&worker->command, &job);
+        const char *status = result == MAIL_SENT ? "SENT" : result == MAIL_RETRY ? "FAILED" : "QUEUED";
+        int attempts = job.attempts - (result == MAIL_AUTH_NEEDED);
+        long long retry_at = result == MAIL_RETRY ? time_now() + 30 * attempts : 0;
         char date[TIMESTAMP_SIZE];
         time_format(time_now(), date);
         store_lock(store);
-        long long retry_at = time_now() + 30 * job.attempts;
         store_write(store, "UPDATE mail_jobs SET status=CASE WHEN ?='SENT' THEN 'SENT' "
                            "WHEN EXISTS(SELECT 1 FROM bookings WHERE code=mail_jobs.booking AND status='TICKETED') "
-                           "THEN 'FAILED' ELSE 'CANCELLED' END, attempts=?,next_attempt=? WHERE id=?",
-                    "sitt", sent ? "SENT" : "FAILED", job.attempts, retry_at, job.id);
+                           "THEN ? ELSE 'CANCELLED' END, attempts=?,next_attempt=? WHERE id=?",
+                    "ssitt", status, status, attempts, retry_at, job.id);
         store_unlock(store);
-        fprintf(stderr, "%s SMTP job=%lld attempt=%d result=%s\n", date, job.id, job.attempts, sent ? "SENT" : "FAILED");
+        fprintf(stderr, "%s Gmail job=%lld attempts=%d result=%s\n", date, job.id, attempts, status);
+        if (result == MAIL_AUTH_NEEDED) {
+            fputs("Gmail delivery paused. Check Node.js and OAuth authorization, then restart the server.\n", stderr);
+            buffer_free(&worker->command);
+            return NULL;
+        }
     }
-    return NULL;
 }
 
 void mail_start(Store *store)
 {
-    const char *sender = getenv("FLIGHT_SMTP_FROM");
-    FILE *config = fopen("smtp.conf", "rb");
-    bool configured = config != NULL;
-    if (config) fclose(config);
-    if (!configured || !email_address(sender)) {
-        fputs("SMTP is awaiting smtp.conf and FLIGHT_SMTP_FROM. E-ticket jobs will queue in the database.\n", stderr);
+    if (!have_authorization()) {
+        fputs("Gmail OAuth is awaiting authorization. E-ticket jobs will queue in the database.\n", stderr);
+    }
+    static MailWorker worker;
+    worker.store = store;
+    if (!readable(FLIGHT_GMAIL_SCRIPT) || !mail_command(&worker.command)) {
+        fputs("Could not load the Gmail helper. E-ticket jobs will queue in the database.\n", stderr);
+        buffer_free(&worker.command);
         return;
     }
     store_lock(store);
@@ -108,11 +198,14 @@ void mail_start(Store *store)
         "WHERE code=mail_jobs.booking AND status='TICKETED') THEN 'QUEUED' ELSE 'CANCELLED' END "
         "WHERE status='SENDING'", "");
     store_unlock(store);
-    if (!reset) return;
-    static MailWorker worker;
-    worker.store = store;
-    snprintf(worker.sender, sizeof(worker.sender), "%s", sender);
+    if (!reset) {
+        buffer_free(&worker.command);
+        return;
+    }
     Thread thread;
     if (thread_start(&thread, deliver_mail, &worker)) thread_detach(thread);
-    else fputs("Could not start the SMTP worker. E-ticket jobs will queue in the database.\n", stderr);
+    else {
+        fputs("Could not start the Gmail worker. E-ticket jobs will queue in the database.\n", stderr);
+        buffer_free(&worker.command);
+    }
 }

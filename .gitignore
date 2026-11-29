@@ -1,0 +1,9 @@
+# Local mail credentials, including Google OAuth downloads and temporary writes.
+client_secret*.apps.googleusercontent.com.json
+client_secret.json
+google-oauth-client.json
+gmail-oauth-token.json
+gmail-oauth-token.json.*
+gmail-oauth.json
+gmail-oauth.json.*
+smtp.conf
