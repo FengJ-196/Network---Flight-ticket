@@ -120,13 +120,13 @@
 \footnotesize\renewcommand{\arraystretch}{1.15}
 \begin{tabularx}{\textwidth}{|p{2.5cm}|Y|}
 \hline
-\labelrow{Request} & One UTF-8 JSON object per line (\msg{\n}) over TCP. Required envelope fields: \msg{type} (uppercase command), \msg{id} (unique per request), \msg{sessionId} (token, or \msg{null} before login), \msg{date} (ISO-8601 send timestamp), and \msg{data} (object). \\
+\labelrow{Request} & One UTF-8 JSON object per line (\msg{\n}) over TCP. Every request includes \msg{type}, \msg{id}, \msg{sessionId} (token or \msg{null}), \msg{date} (timestamp), and \msg{data} (object). \\
 \hline
-\labelrow{Reply} & Appends \msg{_RESP} to \msg{type} and echoes \msg{id}, \msg{sessionId}, and \msg{date}. Success sets \msg{code} = \msg{OK}. Failure sets \msg{code} = \msg{E_...}, adds human-readable \msg{message}, and puts error context in \msg{data}. \\
+\labelrow{Reply} & A valid request gets a matching \msg{_RESP} with the same \msg{id} and \msg{date}. Successful \msg{REGISTER} and \msg{LOGIN} return a new \msg{sessionId}. Success uses \msg{code = OK}. Failure adds \msg{message} and uses \msg{data} for any error details. \\
 \hline
 \labelrow{Push} & Server-initiated \msg{NOTIFY} sets \msg{id} = \msg{null}, includes \msg{sessionId}, \msg{date}, and event payload in \msg{data}, and omits \msg{code}. Clients match replies by \msg{id} and dispatch pushes by \msg{type}; pushes receive no reply. \\
 \hline
-\labelrow{Field notation} & Contract tables list the fields inside \msg{data}. Fields ending in \msg{?} are optional or conditional; an empty payload is written \texttt{\{\}}. \\
+\labelrow{Field notation} & Tables describe \msg{data}. Omit an unused field marked \msg{?}. \msg{Type[]} means a JSON array whose items follow that type. \msg{[]} is an empty list and \texttt{\{\}} is an empty object. \\
 \hline
 \end{tabularx}
 \end{frame}
@@ -134,16 +134,18 @@
 % Slide 7: Message example: LOGIN
 \begin{frame}[fragile]{Message example: \small\msg{LOGIN}}
 \footnotesize
-\begin{tabular}{|p{0.43\textwidth}|p{0.51\textwidth}|}
+\begin{tabular}{|p{0.343\textwidth}|p{0.593\textwidth}|}
 \hline
 \labelrow{Client $\rightarrow$ Server (Request)} & \labelrow{Server $\rightarrow$ Client (Success / Failure)} \\
 \hline
 \begin{minipage}[t]{\linewidth}\footnotesize
 \begin{verbatim}
 {
-  "type": "LOGIN", "id": "req-001",
+  "type": "LOGIN",
+  "id": "req-001",
   "sessionId": null,
-  "date": "2026-11-25T14:30:00+07:00",
+  "date":
+  "2026-11-25T14:30:00+07:00",
   "data": {
     "username": "hieu",
     "password": "secret"
@@ -158,18 +160,16 @@
 \begin{verbatim}
 {
   "type": "LOGIN_RESP", "id": "req-001",
-  "sessionId": "sess-9f3a", "code": "OK",
+  "code": "OK", "sessionId":
+ "0123456789abcdef0123456789abcdef0123456789abcdef",
   "date": "2026-11-25T14:30:00+07:00",
-  "data": {
-    "userId": "u-101", "username": "hieu",
-    "role": "USER", "balance": 5000000
-  }
+  "data": {"userId": "u-101", "username": "hieu",
+           "role": "USER", "balance": 5000000}
 }
 {
   "type": "LOGIN_RESP", "id": "req-001",
-  "sessionId": null,
+  "sessionId": null, "code": "E_BAD_CREDENTIALS",
   "date": "2026-11-25T14:30:00+07:00",
-  "code": "E_BAD_CREDENTIALS",
   "message": "Bad credentials.", "data": {}
 }
 \end{verbatim}
@@ -187,11 +187,11 @@
 \hline
 \labelrow{Role / Auth} & Guest (\msg{sessionId}: null) & Guest (\msg{sessionId}: null) & Customer or Admin (\msg{sessionId} required) \\
 \hline
-\labelrow{Request} & \msg{username}, \msg{password}, \msg{email} & \msg{username}, \msg{password} & \texttt{\{\}} \\
+\labelrow{Request} & \msg{username}, \msg{password}, \msg{email} (strings) & \msg{username}, \msg{password} (strings) & \texttt{\{\}} \\
 \hline
-\labelrow{Success} & \msg{OK}: \msg{userId}, \msg{username}, \msg{role}, \msg{balance} & \msg{OK}: \msg{userId}, \msg{username}, \msg{role} (USER adds \msg{balance}) & \msg{OK}: \texttt{\{\}} \\
+\labelrow{Reply} & \msg{REGISTER_RESP} with \msg{userId}, \msg{username}, \msg{role = USER}, \msg{balance} & \msg{LOGIN_RESP} with \msg{userId}, \msg{username}, \msg{role} (\msg{USER} or \msg{ADMIN}). Only \msg{USER} gets \msg{balance}. & \msg{LOGOUT_RESP} with \texttt{\{\}} \\
 \hline
-\labelrow{Errors} & \msg{E_VALIDATION}, \msg{E_USERNAME_TAKEN}, \msg{E_ALREADY_LOGGED_IN} & \msg{E_BAD_CREDENTIALS}, \msg{E_ALREADY_LOGGED_IN} & \msg{E_NOT_AUTHENTICATED} \\
+\labelrow{Errors} & \msg{E_VALIDATION}, \msg{E_USERNAME_TAKEN}, \msg{E_ALREADY_LOGGED_IN} & \msg{E_VALIDATION}, \msg{E_BAD_CREDENTIALS}, \msg{E_ALREADY_LOGGED_IN} & \msg{E_NOT_AUTHENTICATED}, \msg{E_VALIDATION} \\
 \hline
 \labelrow{Notes} & Creates customer account with registered email and opens session. & Verifies credentials and returns new \msg{sessionId} in envelope. & Ends session and closes the TCP connection after reply. \\
 \hline
@@ -223,38 +223,59 @@
 \hline
  & \msg{SEARCH_FLIGHTS} & \msg{COMPARE_FLIGHTS} \\
 \hline
-\labelrow{Role / Auth} & Any (\msg{sessionId} optional) & Any (\msg{sessionId} optional) \\
+\labelrow{Role / Auth} & Anyone (\msg{sessionId} is \msg{null} or a valid token) & Anyone (\msg{sessionId} is \msg{null} or a valid token) \\
 \hline
-\labelrow{Request} & \msg{origin}, \msg{destination}, \msg{departDate}, \msg{passengers}, \msg{seatClass?}, \msg{returnDate?} & \msg{flightIds}, \msg{seatClass?} \\
+\labelrow{Request} & \msg{origin}, \msg{destination} (airport codes), \msg{departDate}, \msg{returnDate?} (\msg{YYYY-MM-DD}), \msg{passengers} (integer 1--1000), \msg{seatClass?} & \msg{flightIds} (2--5 distinct strings) and \msg{seatClass?} \\
 \hline
-\labelrow{Success} & \msg{OK}: \msg{outbound}, \msg{inbound?} (lists of \msg{Flight} items with \msg{seatClass}, \msg{seatsLeft}, \msg{price}, \msg{durationMin}) & \msg{OK}: \msg{rows}, \msg{cheapestFlightId}, \msg{fastestFlightId} (\msg{rows} compares airline, \msg{price}, \msg{departAt}, \msg{arriveAt}, \msg{durationMin}) \\
+\labelrow{Reply} & \msg{outbound} (\msg{Flight[]}) lists options from origin to destination. \msg{inbound} (\msg{Flight[]}) lists options on the reverse route and appears only with \msg{returnDate}. & \msg{rows} (\msg{ComparisonRow[]}) follows the request's ID order. \msg{cheapestFlightId} and \msg{fastestFlightId} identify the lowest fare and shortest flight. \\
 \hline
-\labelrow{Errors} & \msg{E_VALIDATION} & \msg{E_VALIDATION}, \msg{E_NOT_FOUND} \\
+\labelrow{Errors} & \msg{E_VALIDATION}, \msg{E_NOT_AUTHENTICATED} & \msg{E_VALIDATION}, \msg{E_NOT_FOUND}, \msg{E_NOT_AUTHENTICATED} \\
 \hline
-\labelrow{Notes} & \msg{passengers} is an integer count filtering flights with \msg{seatsLeft >= passengers}. Empty list is \msg{OK}. Admins also use \msg{SEARCH_FLIGHTS} to find \msg{flightId} for updates. & Compares 2--5 distinct flights across airlines by ticket price and flight time. \\
+\labelrow{Notes} & Each list contains future flights with enough seats, sorted by departure. An empty list still gives \msg{OK}. & Both commands default to \msg{ECONOMY} if \msg{seatClass} is omitted. Comparison ties use the first matching ID in the request. \\
 \hline
 \end{tabularx}
 \end{frame}
 
-% Slide 11: Direct purchase: BOOK_FLIGHT
+% Search response example
+\begin{frame}[fragile]{Round-trip flight search response}
+\footnotesize
+\msg{SEARCH_FLIGHTS_RESP.data} for HAN to SGN with a return date and one match per direction.
+\begin{verbatim}
+{
+  "outbound": [{
+    "flightId": "F1002-2026-12-20", "flightNo": "VJ131", "airline": "VietJet Air",
+    "origin": "HAN", "destination": "SGN", "seatClass": "ECONOMY",
+    "departAt": "2026-12-20T07:30:00+07:00", "arriveAt": "2026-12-20T09:40:00+07:00",
+    "durationMin": 130, "price": 1290000, "seatsLeft": 35, "status": "SCHEDULED"}],
+  "inbound": [{
+    "flightId": "F2002-2026-12-27", "flightNo": "VJ136", "airline": "VietJet Air",
+    "origin": "SGN", "destination": "HAN", "seatClass": "ECONOMY",
+    "departAt": "2026-12-27T19:30:00+07:00", "arriveAt": "2026-12-27T21:35:00+07:00",
+    "durationMin": 125, "price": 1350000, "seatsLeft": 18, "status": "SCHEDULED"}]
+}
+\end{verbatim}
+One-way replies omit \msg{inbound}. With a return date and no return matches, \msg{inbound} is \msg{[]}.
+\end{frame}
+
+% Direct purchase: BOOK_FLIGHT
 \begin{frame}{Direct purchase: \small\msg{BOOK_FLIGHT}}
 \footnotesize\renewcommand{\arraystretch}{1.12}
 \begin{tabularx}{\textwidth}{|p{2.2cm}|Y|}
 \hline
 \labelrow{Role / Auth} & Customer (\msg{sessionId} required) \\
 \hline
-\labelrow{Request} & \msg{outboundFlightId}, \msg{returnFlightId?}, \msg{seatClass}, \msg{passengers} (array of \msg{Passenger} objects) \\
+\labelrow{Request} & \msg{outboundFlightId}, \msg{returnFlightId?}, \msg{seatClass} (strings), and \msg{passengers} (\msg{Passenger[]}, 1--9 items). Select flight IDs from the search results. Omit \msg{returnFlightId} for a one-way booking. \\
 \hline
-\labelrow{Success} & \msg{OK}: \msg{bookingCode}, \msg{status} = \msg{TICKETED}, \msg{paid}, \msg{balanceAfter}, \msg{eTicketCode}, \msg{legs} \\
+\labelrow{Reply} & \msg{BOOK_FLIGHT_RESP} contains \msg{bookingCode}, \msg{status = TICKETED}, \msg{paid}, \msg{balanceAfter}, \msg{eTicketCode}, and \msg{legs} (\msg{BookingLeg[]}, one per selected flight). \\
 \hline
-\labelrow{Errors} & \msg{E_NOT_AUTHENTICATED}, \msg{E_FORBIDDEN}, \msg{E_NOT_FOUND}, \msg{E_SEATS_UNAVAILABLE}, \msg{E_INSUFFICIENT_BALANCE} \\
+\labelrow{Errors} & \msg{E_VALIDATION}, \msg{E_NOT_AUTHENTICATED}, \msg{E_FORBIDDEN}, \msg{E_NOT_FOUND}, \msg{E_SEATS_UNAVAILABLE}, \msg{E_INSUFFICIENT_BALANCE}. Insufficient balance includes integer \msg{required} and \msg{balance} in \msg{data}. \\
 \hline
-\labelrow{Notes} & Server checks \msg{seatsLeft} and VND balance, deducts fare, saves booking, and on payment success emails \msg{eTicketCode} to the email of the logged-in account. \\
+\labelrow{Notes} & \msg{paid} is the sum of the leg fares multiplied by the passenger count. The server saves the booking and queues the ticket email. \\
 \hline
 \end{tabularx}
 \end{frame}
 
-% Slide 12: Booking sequence
+% Booking sequence
 \begin{frame}{Booking sequence: verify, pay and issue}
 \centering
 \begin{tikzpicture}[x=1cm,y=1.08cm,font=\footnotesize]
@@ -270,11 +291,11 @@
 \end{tikzpicture}
 \vspace{3pt}
 \par\raggedright\footnotesize
-\labelrow{On payment success:} Server sends the electronic ticket (\msg{eTicketCode}) via email to the email registered with the user's login account.\\[2pt]
+\labelrow{On payment success} The server queues the ticket email. The email worker handles delivery after booking.\\[2pt]
 \labelrow{On failure:} No seats or balance are deducted; server returns \msg{E_SEATS_UNAVAILABLE} or \msg{E_INSUFFICIENT_BALANCE}.
 \end{frame}
 
-% Slide 13: Booking list and detail
+% Booking list and detail
 \begin{frame}{Booking list and detail}
 \footnotesize\renewcommand{\arraystretch}{1.12}
 \begin{tabularx}{\textwidth}{|p{1.9cm}|Y|Y|}
@@ -283,115 +304,168 @@
 \hline
 \labelrow{Role / Auth} & Customer (\msg{sessionId} required) & Customer (\msg{sessionId} required, owner only) \\
 \hline
-\labelrow{Request} & \msg{status?} & \msg{bookingCode} \\
+\labelrow{Request} & \msg{status?} (\msg{BookingStatus}) & \msg{bookingCode} (string) \\
 \hline
-\labelrow{Success} & \msg{OK}: \msg{bookings} & \msg{OK}: \msg{bookingCode}, \msg{status}, \msg{seatClass}, \msg{passengers}, \msg{legs}, \msg{totalPaid}, \msg{eTicketCode} \\
+\labelrow{Reply} & \msg{bookings} (\msg{BookingSummary[]}). Each object has \msg{bookingCode}, \msg{status}, \msg{seatClass}, \msg{totalPaid}, and \msg{eTicketCode}. & The same five fields plus \msg{passengers} (\msg{Passenger[]}) and \msg{legs} (\msg{BookingLeg[]}). \\
 \hline
-\labelrow{Errors} & \msg{E_NOT_AUTHENTICATED}, \msg{E_FORBIDDEN} & \msg{E_NOT_AUTHENTICATED}, \msg{E_FORBIDDEN}, \msg{E_NOT_FOUND} \\
+\labelrow{Errors} & \msg{E_VALIDATION}, \msg{E_NOT_AUTHENTICATED}, \msg{E_FORBIDDEN} & \msg{E_VALIDATION}, \msg{E_NOT_AUTHENTICATED}, \msg{E_FORBIDDEN}, \msg{E_NOT_FOUND} \\
 \hline
-\labelrow{Notes} & Empty list is a valid \msg{OK} response. & Missing or another user's booking returns \msg{E_NOT_FOUND}. \\
+\labelrow{Notes} & Omit \msg{status} for all statuses. An empty list is \msg{{"bookings":[]}}. & Missing or another user's booking returns \msg{E_NOT_FOUND}. \\
 \hline
 \end{tabularx}
 \end{frame}
 
-% Slide 14: Cancellation, itinerary change and printing
+% Cancellation, itinerary change and printing
 \begin{frame}{Cancellation, itinerary change and printing}
-\footnotesize\renewcommand{\arraystretch}{1.08}
+\footnotesize\renewcommand{\arraystretch}{1.04}
 \begin{tabularx}{\textwidth}{|p{1.75cm}|Y|Y|Y|}
 \hline
  & \msg{CANCEL_BOOKING} & \msg{CHANGE_BOOKING} & \msg{PRINT_TICKET} \\
 \hline
 \labelrow{Role / Auth} & Customer (owner) & Customer (owner) & Customer (owner) \\
 \hline
-\labelrow{Request} & \msg{bookingCode} & \msg{bookingCode}, \msg{legType}, \msg{newFlightId} & \msg{bookingCode} \\
+\labelrow{Request} & \msg{bookingCode} & \msg{bookingCode}, \msg{newFlightId}, \msg{legType} (\msg{OUTBOUND} or \msg{RETURN}) & \msg{bookingCode} \\
 \hline
-\labelrow{Success} & \msg{OK}: \msg{bookingCode}, \msg{status}, \msg{refundAmount}, \msg{balanceAfter} & \msg{OK}: \msg{bookingCode}, \msg{newFlight}, \msg{netAmount}, \msg{balanceAfter} & \msg{OK}: \msg{filename}, \msg{lines} \\
+\labelrow{Reply} & \msg{bookingCode}, \msg{status} (\msg{CANCELLED}), \msg{refundAmount}, \msg{balanceAfter} & \msg{bookingCode}, \msg{newFlight} (\msg{Flight}), \msg{netAmount}, \msg{balanceAfter} & \msg{filename} (string), \msg{lines} (\msg{string[]}) \\
 \hline
-\labelrow{Errors} & \msg{E_NOT_AUTHENTICATED}, \msg{E_FORBIDDEN}, \msg{E_NOT_FOUND} & \msg{E_NOT_AUTHENTICATED}, \msg{E_NOT_FOUND}, \msg{E_SEATS_UNAVAILABLE}, \msg{E_INSUFFICIENT_BALANCE} & \msg{E_NOT_AUTHENTICATED}, \msg{E_FORBIDDEN}, \msg{E_NOT_FOUND} \\
+\labelrow{Errors} & \msg{E_CANCEL_NOT_ALLOWED} & \msg{E_SEATS_UNAVAILABLE}, \msg{E_INSUFFICIENT_BALANCE} & \msg{E_VALIDATION} if the booking is no longer ticketed. \\
 \hline
-\labelrow{Notes} & Cancels booking and refunds fare to balance. & Client confirms via dialog box before sending. & Returns printable ticket text lines. \\
+\labelrow{Notes} & Refunds the full amount paid. & Positive \msg{netAmount} charges the user. Negative refunds them. & The filename is the booking code plus \msg{.txt}. Write one string per line. \\
 \hline
 \end{tabularx}
+\par\vspace{4pt}
+All three can return \msg{E_VALIDATION}, \msg{E_NOT_AUTHENTICATED}, \msg{E_FORBIDDEN}, or \msg{E_NOT_FOUND}.
 \end{frame}
 
-% Slide 15: Flight administration and notifications
+% Flight administration and notifications
 \begin{frame}{Flight administration and notifications}
-\footnotesize\renewcommand{\arraystretch}{0.96}
-\begin{tabularx}{\textwidth}{|p{1.45cm}|Y|Y|p{3.2cm}|}
+\footnotesize\renewcommand{\arraystretch}{1.04}
+\begin{tabularx}{\textwidth}{|p{1.6cm}|>{\raggedright\arraybackslash}p{5.1cm}|Y|>{\raggedright\arraybackslash}p{3.25cm}|}
 \hline
  & \msg{ADMIN_UPDATE_FLIGHT} & \msg{NOTIFY} & \msg{GET_NOTIFICATIONS} \\
 \hline
 \labelrow{Role/Auth} & Admin (\msg{sessionId} required) & Server push (online USER) & Customer (\msg{sessionId}) \\
 \hline
-\labelrow{Request} & \msg{flightId}, \msg{action}, \msg{reason?}, \msg{delayMinutes?}, \msg{newDepartAt?}, \msg{newArriveAt?} & --- (push; \msg{id}: null) & \texttt{\{\}} \\
+\labelrow{Request} & \msg{flightId}, \msg{action}, \msg{reason?} (strings) & Server push with \msg{id = null} & \texttt{\{\}} \\
 \hline
-\labelrow{Success} & \msg{OK}: \msg{flight}, \msg{affectedBookings} & Push: \msg{kind}, \msg{bookingCode}, \msg{flightNo}, \msg{message}, \msg{delayMinutes?}, \msg{newDepartAt?}, \msg{newArriveAt?} & \msg{OK}: \msg{notifications} \\
+\labelrow{Server data} & \msg{flight} (\msg{Flight}, economy class) and \msg{affectedBookings} (integer count) & One \msg{Notification} in \msg{data}. The envelope carries the event date. & \msg{notifications} (\msg{Notification[]}). Items include \msg{date}. An empty inbox gives \msg{[]}. \\
 \hline
-\labelrow{Errors} & \msg{E_NOT_AUTHENTICATED}, \msg{E_FORBIDDEN}, \msg{E_NOT_FOUND}, \msg{E_VALIDATION} & --- (no reply) & \msg{E_NOT_AUTHENTICATED}, \msg{E_FORBIDDEN} \\
-\hline
-\labelrow{Notes} & \msg{DELAY}, \msg{RESCHEDULE}, or \msg{CANCEL} (\msg{flightId} via \msg{SEARCH_FLIGHTS}). & Pushed to online affected users; timestamp in \msg{date}. & Returns stored notifications. \\
+\labelrow{Errors} & \msg{E_NOT_AUTHENTICATED}, \msg{E_FORBIDDEN}, \msg{E_NOT_FOUND}, \msg{E_VALIDATION} & No reply & \msg{E_NOT_AUTHENTICATED}\newline\msg{E_FORBIDDEN} \\
 \hline
 \end{tabularx}
+\par\vspace{4pt}
+\labelrow{DELAY} requires integer \msg{delayMinutes} (1--10080).\\
+\labelrow{RESCHEDULE} requires \msg{newDepartAt} and \msg{newArriveAt}.\\
+\labelrow{CANCEL} uses the fields in the request row.
 \end{frame}
 
-% Slide 16: Shared data types
+% Shared data types
 \begin{frame}{Shared data types}
 \footnotesize\renewcommand{\arraystretch}{1.15}
 \begin{tabularx}{\textwidth}{|p{2.65cm}|Y|}
 \hline
-\labelrow{Dates and money} & Dates use \msg{YYYY-MM-DD}; timestamps use ISO-8601 (\msg{+07:00}). All monetary amounts are integer VND (no \msg{currency} field). \\
+\labelrow{Dates and money} & Dates are \msg{YYYY-MM-DD} strings. Server timestamps use \msg{+07:00}. Money is integer VND. A flight's \msg{price} is the fare per passenger for that flight and seat class. \\
 \hline
-\labelrow{Seat and leg} & \msg{seatClass} is \msg{ECONOMY}, \msg{PREMIUM_ECONOMY}, or \msg{BUSINESS}. \msg{legType} is \msg{OUTBOUND} or \msg{RETURN}. \\
+\labelrow{Seat and booking} & \msg{seatClass} is \msg{ECONOMY}, \msg{PREMIUM_ECONOMY}, or \msg{BUSINESS}. \msg{BookingStatus} is \msg{TICKETED}, \msg{CANCELLED}, or \msg{FLIGHT_CANCELLED}. \\
 \hline
-\labelrow{Passengers} & In \msg{SEARCH_FLIGHTS}, \msg{passengers} is a positive integer count used to filter seat availability. In \msg{BOOK_FLIGHT} and \msg{GET_BOOKING}, \msg{passengers} is an array of objects with \msg{fullName}, \msg{dob} (\msg{YYYY-MM-DD}), and \msg{idNumber}. \\
+\labelrow{Passenger} & Object with three strings \msg{fullName}, \msg{dob} (\msg{YYYY-MM-DD}), and \msg{idNumber}. Use a distinct ID per passenger. \\
 \hline
-\labelrow{Flight} & \msg{flightId}, \msg{flightNo}, \msg{airline}, \msg{origin}, \msg{destination}, \msg{departAt}, \msg{arriveAt}, \msg{durationMin}, \msg{seatClass}, \msg{price}, \msg{seatsLeft}, \msg{status}. \\
+\labelrow{ComparisonRow} & Strings \msg{flightId}, \msg{airline}, \msg{departAt}, \msg{arriveAt}. Integers \msg{durationMin} and \msg{price}. \\
 \hline
-\end{tabularx}
-\end{frame}
-
-% Slide 17: Error codes (1/2)
-\begin{frame}{Error codes: protocol and access (1/2)}
-\footnotesize\renewcommand{\arraystretch}{1.1}
-\begin{tabularx}{\textwidth}{|l|Y|Y|}
+\labelrow{Flight} & All \msg{ComparisonRow} fields plus strings \msg{flightNo}, \msg{origin}, \msg{destination}, \msg{seatClass}, \msg{status}, and integer \msg{seatsLeft}. \\
 \hline
-\labelrow{Code} & \labelrow{When returned} & \labelrow{Client action} \\
-\hline
-\msg{E_BAD_JSON} & Malformed JSON or invalid UTF-8 line. & Fix message format and resend. \\
-\hline
-\msg{E_UNKNOWN_TYPE} & Unrecognized \msg{type} command. & Use a valid command name. \\
-\hline
-\msg{E_VALIDATION} & Missing or invalid request field. & Prompt user to fix the indicated \msg{field}. \\
-\hline
-\msg{E_NOT_AUTHENTICATED} & Protected command without valid \msg{sessionId}. & Log in first and retry. \\
-\hline
-\msg{E_FORBIDDEN} & Signed-in role lacks permission (e.g. non-admin). & Show permission denied message. \\
-\hline
-\msg{E_ALREADY_LOGGED_IN} & \msg{REGISTER} or \msg{LOGIN} sent on an active session. & Log out before switching accounts. \\
+\labelrow{BookingLeg} & A \msg{Flight} object with an extra \msg{legType} string. \msg{OUTBOUND} is first, followed by \msg{RETURN} for a round trip. \\
 \hline
 \end{tabularx}
 \end{frame}
 
-% Slide 18: Error codes (2/2)
-\begin{frame}{Error codes: booking and server (2/2)}
+% Protocol errors
+\begin{frame}{Protocol errors}
 \footnotesize\renewcommand{\arraystretch}{1.1}
-\begin{tabularx}{\textwidth}{|l|Y|Y|}
+\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{3.6cm}|Y|Y|}
 \hline
-\labelrow{Code} & \labelrow{When returned} & \labelrow{Client action} \\
+\labelrow{Condition} & \labelrow{Server reply} & \labelrow{Client action} \\
 \hline
-\msg{E_BAD_CREDENTIALS} & Username or password mismatch on \msg{LOGIN}. & Prompt for credentials again. \\
+Malformed JSON or invalid UTF-8 & \msg{ERROR_RESP} with \msg{E_BAD_JSON}, \msg{id = null}, and \msg{data = {}}. & Fix encoding or JSON syntax and resend. \\
 \hline
-\msg{E_USERNAME_TAKEN} & Username already exists on \msg{REGISTER}. & Choose another username. \\
+Well-formed command name the server does not recognize & The name with \msg{_RESP} appended, \msg{E_UNKNOWN_TYPE}, and the original \msg{id}. & Use a command from the catalog. \\
 \hline
-\msg{E_NOT_FOUND} & Flight or booking does not exist (or not owned). & Refresh list and retry. \\
+Invalid envelope & \msg{E_VALIDATION} with \msg{data.field}. The reply uses \msg{ERROR_RESP} if the command name is missing or malformed. & Fix the indicated field before retrying. \\
 \hline
-\msg{E_SEATS_UNAVAILABLE} & Not enough seats in the requested class. & Choose another flight or class. \\
-\hline
-\msg{E_INSUFFICIENT_BALANCE} & Account balance is lower than required fare. & Select a cheaper flight or top up. \\
-\hline
-\msg{E_INTERNAL} & Unexpected server error. & Show error and retry later. \\
+\mbox{Frame larger than 1 MiB} & \msg{ERROR_RESP} with \msg{E_VALIDATION} and \msg{data.field = frame}, then the server closes the connection. & Reconnect and send a smaller frame. \\
 \hline
 \end{tabularx}
+\par\vspace{4pt}
+Commands can also return \msg{E_INTERNAL} if the server cannot complete the request.
+\end{frame}
+
+% Appendix examples
+\begin{frame}[fragile]{Flight comparison response example}
+\footnotesize
+\msg{COMPARE_FLIGHTS} receives \msg{flightIds} as an array of strings. Its reply puts that same order in \msg{data.rows}.
+\begin{verbatim}
+{
+  "rows": [
+    {"flightId": "F1002-2026-12-20", "airline": "VietJet Air",
+     "departAt": "2026-12-20T07:30:00+07:00", "arriveAt": "2026-12-20T09:40:00+07:00",
+     "durationMin": 130, "price": 1290000},
+    {"flightId": "F1003-2026-12-20", "airline": "Bamboo Airways",
+     "departAt": "2026-12-20T09:15:00+07:00", "arriveAt": "2026-12-20T11:20:00+07:00",
+     "durationMin": 125, "price": 1590000}
+  ],
+  "cheapestFlightId": "F1002-2026-12-20",
+  "fastestFlightId": "F1003-2026-12-20"
+}
+\end{verbatim}
+\end{frame}
+
+\begin{frame}[fragile]{Booking detail response example}
+\footnotesize
+\msg{GET_BOOKING_RESP.data} contains the passenger list and the flights selected for this booking.
+\begin{verbatim}
+{
+  "bookingCode": "BK-0123456789abcdef", "status": "TICKETED",
+  "seatClass": "ECONOMY", "totalPaid": 1290000,
+  "eTicketCode": "ET-0123456789abcdef01234567",
+  "passengers": [{"fullName": "Demo Passenger",
+                  "dob": "1998-02-14", "idNumber": "DEMO001"}],
+  "legs": [{
+    "legType": "OUTBOUND", "flightId": "F1002-2026-12-20", "flightNo": "VJ131",
+    "origin": "HAN", "destination": "SGN", "airline": "VietJet Air",
+    "departAt": "2026-12-20T07:30:00+07:00", "arriveAt": "2026-12-20T09:40:00+07:00",
+    "seatClass": "ECONOMY", "durationMin": 130, "price": 1290000,
+    "seatsLeft": 34, "status": "SCHEDULED"}]
+}
+\end{verbatim}
+For a round trip, \msg{legs} has a second item with \msg{legType = RETURN}.
+\end{frame}
+
+\begin{frame}[fragile]{Notification payload example}
+\footnotesize
+A \msg{NOTIFY} push carries the event below in \msg{data}. Each \msg{GET_NOTIFICATIONS_RESP.data.notifications} item has those same fields plus its own \msg{date}.
+\begin{verbatim}
+{
+  "kind": "DELAY", "bookingCode": "BK-0123456789abcdef",
+  "flightNo": "VJ131", "message": "Flight VJ131 was delayed.",
+  "newDepartAt": "2026-12-20T08:00:00+07:00",
+  "newArriveAt": "2026-12-20T10:10:00+07:00",
+  "delayMinutes": 30
+}
+\end{verbatim}
+\renewcommand{\arraystretch}{1.1}
+\begin{tabularx}{\textwidth}{|p{3.4cm}|Y|}
+\hline
+\labelrow{Notification kind} & \labelrow{Timing fields in the event} \\
+\hline
+\msg{DELAY} & \msg{newDepartAt}, \msg{newArriveAt}, and integer \msg{delayMinutes} \\
+\hline
+\msg{SCHEDULE_CHANGE} & \msg{newDepartAt} and \msg{newArriveAt} \\
+\hline
+\msg{FLIGHT_CANCELLED} & No timing fields in the event object \\
+\hline
+\end{tabularx}
+\par\vspace{4pt}
+Complete TCP message examples are in \msg{message-examples.jsonl}.
 \end{frame}
 
 \end{document}
