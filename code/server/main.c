@@ -1,5 +1,7 @@
 #include "handlers.h"
+#include "demo.h"
 #include "mail.h"
+#include "protocol.h"
 #include "timeutil.h"
 
 #include <stdio.h>
@@ -10,43 +12,76 @@ enum { MAX_CONNECTIONS = 64, FRAME_DEADLINE_MS = 15000, IDLE_DEADLINE_MS = 60000
 
 typedef struct {
     Socket socket;
-    unsigned long number;
+    char client_address[NET_ENDPOINT_SIZE], server_address[NET_ENDPOINT_SIZE];
     Session session;
 } Connection;
 
 static Store database = {.lock = MUTEX_INIT};
 static Mutex connections_lock = MUTEX_INIT;
 static Mutex log_lock = MUTEX_INIT;
+static FILE *traffic_log;
 static unsigned connection_count;
-static unsigned long next_connection;
+
+static const char *traffic_heading(const char *direction, const char *type)
+{
+    if (!strcmp(direction, "RX") || !strcmp(direction, "RX_TOO_LONG")) return "REQUEST RECEIVED";
+    bool notification = type && !strcmp(type, "NOTIFY");
+    if (!strcmp(direction, "TX")) return notification ? "NOTIFICATION SENT" : "RESPONSE SENT";
+    if (!strcmp(direction, "TX_FAILURE")) return notification ? "NOTIFICATION SEND FAILED" : "RESPONSE SEND FAILED";
+    return NULL;
+}
 
 static void log_event(const Connection *connection, const char *direction, const char *type,
-                      const char *code, size_t bytes)
+                      const char *code, size_t bytes, const Json *body)
 {
     char date[TIMESTAMP_SIZE];
     time_format(time_now(), date);
+    Buffer pretty = {0}, compact = {0};
+    if (body) {
+        buffer_log_json(&compact, body, false);
+        buffer_log_json(&pretty, body, true);
+    }
+    bool sending = !strncmp(direction, "TX", 2);
+    bool receiving = !strncmp(direction, "RX", 2);
+    char metadata[320];
+    snprintf(metadata, sizeof(metadata), "%s <%s> %s %s <%s> %s %s type=%s code=%s bytes=%zu",
+             date, sending ? "server" : "client", sending ? connection->server_address : connection->client_address,
+             sending || receiving ? "->" : "<->", sending ? "client" : "server",
+             sending ? connection->client_address : connection->server_address, direction,
+             type ? type : "-", code ? code : "-", bytes);
+    const char *heading = traffic_heading(direction, type);
+
     mutex_lock(&log_lock);
-    fprintf(stdout, "%s conn=%lu %s type=%s code=%s bytes=%zu\n", date, connection->number, direction,
-            type ? type : "-", code ? code : "-", bytes);
+    if (heading) printf("\n----------------------\n%s\n", heading);
+    puts(metadata);
+    if (body) puts(!pretty.failed ? pretty.text : !compact.failed ? compact.text : "[payload unavailable]");
+    if (heading) puts("----------------------");
     fflush(stdout);
+
+    fputs(metadata, traffic_log);
+    if (body && !compact.failed) {
+        fputs(" message=", traffic_log);
+        fputs(compact.text, traffic_log);
+    }
+    fputc('\n', traffic_log);
+    if (fflush(traffic_log) != 0 || ferror(traffic_log)) {
+        perror("Could not write flight.log");
+        clearerr(traffic_log);
+    }
     mutex_unlock(&log_lock);
+    buffer_free(&pretty);
+    buffer_free(&compact);
 }
 
 static bool send_frame(Connection *connection, const char *type, const char *code, const Buffer *frame)
 {
     bool sent = !frame->failed && net_send(connection->socket, frame->text, frame->length) &&
                 net_send(connection->socket, "\n", 1);
-    log_event(connection, sent ? "TX" : "TX_FAILURE", type, code, frame->length);
+    Json doc = {0};
+    bool parsed = !frame->failed && json_parse(&doc, frame->text, frame->length);
+    log_event(connection, sent ? "TX" : "TX_FAILURE", type, code, frame->length, parsed ? &doc : NULL);
+    json_free(&doc);
     return sent;
-}
-
-static bool valid_label(const char *value, size_t maximum)
-{
-    if (!value || !*value || strlen(value) > maximum) return false;
-    for (const unsigned char *p = (const unsigned char *)value; *p; ++p) {
-        if (*p < 0x20 || *p == 0x7f) return false;
-    }
-    return true;
 }
 
 static bool respond(Connection *connection, const char *type, const char *id, const char *session,
@@ -60,21 +95,10 @@ static bool respond(Connection *connection, const char *type, const char *id, co
         date = timestamp;
     }
     Buffer frame = {0};
-    buffer_add(&frame, "{\"type\":");
-    buffer_string(&frame, response_type);
-    buffer_add(&frame, ",\"id\":");
-    buffer_string(&frame, id);
-    buffer_add(&frame, ",\"sessionId\":");
-    buffer_string(&frame, session);
-    buffer_add(&frame, ",\"date\":");
-    buffer_string(&frame, date);
-    buffer_add(&frame, ",\"code\":");
-    buffer_string(&frame, reply->code);
-    if (reply->message) {
-        buffer_add(&frame, ",\"message\":");
-        buffer_string(&frame, reply->message);
-    }
-    buffer_add(&frame, ",\"data\":");
+    buffer_envelope(&frame, response_type, id, session, date);
+    buffer_string_member(&frame, "code", reply->code);
+    if (reply->message) buffer_string_member(&frame, "message", reply->message);
+    buffer_member(&frame, "data");
     if (reply->field) {
         buffer_add(&frame, "{\"field\":");
         buffer_string(&frame, reply->field);
@@ -91,9 +115,9 @@ static const char *bad_envelope(const Json *doc, const char *type, const char *i
 {
     long long epoch;
     if (!command_name(type)) return "type";
-    if (!valid_label(id, ID_SIZE - 1)) return "id";
-    if (json_type(doc, session_field) != JSON_NULL && !valid_label(session_id, SESSION_SIZE - 1)) return "sessionId";
-    if (!valid_label(date, 40) || !time_timestamp(date, &epoch)) return "date";
+    if (!protocol_text(id, 1, ID_SIZE - 1)) return "id";
+    if (json_type(doc, session_field) != JSON_NULL && !protocol_text(session_id, 1, SESSION_SIZE - 1)) return "sessionId";
+    if (!protocol_text(date, 1, 40) || !time_timestamp(date, &epoch)) return "date";
     if (json_type(doc, data) != JSON_OBJECT) return "data";
     for (int field = json_first(doc, 0); field != JSON_NONE; field = json_next(doc, field)) {
         if (field == session_field || field == data) continue;
@@ -109,14 +133,14 @@ static bool process_line(Connection *connection, const Buffer *line)
     if (!json_parse(&doc, line->text, line->length)) {
         json_free(&doc);
         Reply reply = {.code = "E_BAD_JSON", .message = "Malformed JSON or invalid UTF-8."};
-        log_event(connection, "RX", NULL, reply.code, line->length);
+        log_event(connection, "RX", NULL, reply.code, line->length, NULL);
         return respond(connection, NULL, NULL, NULL, NULL, &reply);
     }
-    const char *type = json_text(&doc, json_get(&doc, 0, "type"));
-    const char *id = json_text(&doc, json_get(&doc, 0, "id"));
+    const char *type = json_text_field(&doc, 0, "type");
+    const char *id = json_text_field(&doc, 0, "id");
     int session_field = json_get(&doc, 0, "sessionId");
     const char *session_id = json_text(&doc, session_field);
-    const char *date = json_text(&doc, json_get(&doc, 0, "date"));
+    const char *date = json_text_field(&doc, 0, "date");
     int data = json_get(&doc, 0, "data");
     Reply reply = {.code = "OK"};
     const char *error_field = bad_envelope(&doc, type, id, session_field, session_id, date, data);
@@ -126,11 +150,11 @@ static bool process_line(Connection *connection, const Buffer *line)
         reply.field = error_field;
         long long epoch;
         if (!command_name(type)) type = NULL;
-        if (!valid_label(id, ID_SIZE - 1)) id = NULL;
-        if (!valid_label(session_id, SESSION_SIZE - 1)) session_id = NULL;
-        if (!valid_label(date, 40) || !time_timestamp(date, &epoch)) date = NULL;
+        if (!protocol_text(id, 1, ID_SIZE - 1)) id = NULL;
+        if (!protocol_text(session_id, 1, SESSION_SIZE - 1)) session_id = NULL;
+        if (!protocol_text(date, 1, 40) || !time_timestamp(date, &epoch)) date = NULL;
     }
-    log_event(connection, "RX", type, error_field ? reply.code : NULL, line->length);
+    log_event(connection, "RX", type, error_field ? reply.code : NULL, line->length, &doc);
     if (!error_field)
         session_id = handle_request(&database, &connection->session, &doc, type, id, session_id, data, &reply);
     bool sent = respond(connection, type, id, session_id, date, &reply);
@@ -159,17 +183,17 @@ static void *serve_connection(void *argument)
     Connection *connection = argument;
     LineReader reader = {0};
     long long activity = monotonic_ms();
-    log_event(connection, "CONNECT", NULL, NULL, 0);
+    log_event(connection, "CONNECT", NULL, NULL, 0, NULL);
     for (;;) {
         long long now = monotonic_ms();
         if ((reader.started && now - reader.started > FRAME_DEADLINE_MS) || now - activity > IDLE_DEADLINE_MS) {
-            log_event(connection, "TIMEOUT", NULL, NULL, reader.line.length);
+            log_event(connection, "TIMEOUT", NULL, NULL, reader.line.length, NULL);
             break;
         }
         LineResult result = net_line(connection->socket, &reader, 250);
         if (result == LINE_READY) {
             if (monotonic_ms() - reader.started > FRAME_DEADLINE_MS) {
-                log_event(connection, "TIMEOUT", NULL, NULL, reader.line.length);
+                log_event(connection, "TIMEOUT", NULL, NULL, reader.line.length, NULL);
                 break;
             }
             if (!process_line(connection, &reader.line)) break;
@@ -177,13 +201,13 @@ static void *serve_connection(void *argument)
             activity = monotonic_ms();
         } else if (result == LINE_TOO_LONG) {
             Reply reply = {.code = "E_VALIDATION", .message = "Message exceeds the maximum frame size.", .field = "frame"};
-            log_event(connection, "RX", NULL, reply.code, reader.line.length);
+            log_event(connection, "RX_TOO_LONG", NULL, reply.code, reader.line.length, NULL);
             respond(connection, NULL, NULL, NULL, NULL, &reply);
             break;
         } else if (result != LINE_AGAIN) break;
         if (!push_notifications(connection)) break;
     }
-    log_event(connection, "DISCONNECT", NULL, NULL, 0);
+    log_event(connection, "DISCONNECT", NULL, NULL, 0, NULL);
     buffer_free(&reader.line);
     net_close(connection->socket);
     free(connection);
@@ -203,7 +227,8 @@ static void accept_client(Socket socket)
     }
     Connection *connection = calloc(1, sizeof(*connection));
     if (connection) {
-        connection->number = ++next_connection;
+        net_endpoint(socket, true, connection->client_address);
+        net_endpoint(socket, false, connection->server_address);
         connection->socket = socket;
         Thread thread;
         ++connection_count;
@@ -245,13 +270,24 @@ int main(int argc, char **argv)
         net_stop();
         return 1;
     }
+    traffic_log = fopen("flight.log", "ab");
+    if (!traffic_log) {
+        perror("Could not open flight.log");
+        net_close(listener);
+        net_stop();
+        return 1;
+    }
     if (!store_open(&database, path)) {
+        fclose(traffic_log);
         net_close(listener);
         net_stop();
         return 1;
     }
     printf("Flight server listening on %s:%s\n", address, port);
-    Statement *row = store_query(&database, "SELECT min(depart) FROM flights WHERE origin='HAN' AND depart>? "
+    puts("Traffic log: flight.log (server working directory)");
+    printf("Demo timetable: %s through %s, %zu passenger airports.\n",
+           DEMO_START, DEMO_END, AIRPORT_COUNT);
+    Statement *row = store_query(&database, "SELECT min(depart) FROM flights WHERE origin='HAN' AND destination='SGN' AND depart>? "
                                 "AND status<>'CANCELLED'", "t", time_now());
     if (store_row(&database, row) && store_int(row, 0)) {
         char date[TIMESTAMP_SIZE];

@@ -2,6 +2,7 @@
 
 #include <errno.h>
 #include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -9,6 +10,7 @@
 #include <process.h>
 #include <ws2tcpip.h>
 #else
+#include <arpa/inet.h>
 #include <fcntl.h>
 #include <netdb.h>
 #include <sys/select.h>
@@ -99,6 +101,19 @@ Socket net_accept(Socket listener)
         send_timeout(client);
     }
     return client;
+}
+
+void net_endpoint(Socket socket, bool peer, char result[NET_ENDPOINT_SIZE])
+{
+    struct sockaddr_in address = {0};
+    socklen_t length = sizeof(address);
+    int status = peer ? getpeername(socket, (struct sockaddr *)&address, &length)
+                      : getsockname(socket, (struct sockaddr *)&address, &length);
+    char host[INET_ADDRSTRLEN];
+    if (status == 0 && address.sin_family == AF_INET &&
+        inet_ntop(AF_INET, &address.sin_addr, host, sizeof(host)))
+        snprintf(result, NET_ENDPOINT_SIZE, "%s:%u", host, (unsigned)ntohs(address.sin_port));
+    else strcpy(result, "unknown");
 }
 
 void net_shutdown(Socket socket)
