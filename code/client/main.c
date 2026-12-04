@@ -1,312 +1,218 @@
 #include "crypto.h"
+#include "forms.h"
+#include "input.h"
 #include "net.h"
+#include "protocol.h"
 #include "timeutil.h"
 
-#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#ifndef _WIN32
-#include <termios.h>
-#include <unistd.h>
-#endif
-
-typedef enum {
-    REGISTER, LOGIN, LOGOUT, SEARCH, COMPARE, BOOK, LIST, GET, CANCEL, CHANGE, PRINT, UPDATE, INBOX
-} Action;
+typedef enum { GUEST = 1, CUSTOMER = 2, ADMIN = 4 } MenuRole;
 
 typedef struct {
-    const char *command, *type;
+    const char *command, *type, *label;
     Action action;
+    int roles;
 } Command;
 
 static const Command commands[] = {
-    {"register", "REGISTER", REGISTER}, {"login", "LOGIN", LOGIN}, {"logout", "LOGOUT", LOGOUT},
-    {"search", "SEARCH_FLIGHTS", SEARCH}, {"compare", "COMPARE_FLIGHTS", COMPARE},
-    {"book", "BOOK_FLIGHT", BOOK}, {"bookings", "LIST_BOOKINGS", LIST}, {"booking", "GET_BOOKING", GET},
-    {"cancel", "CANCEL_BOOKING", CANCEL}, {"change", "CHANGE_BOOKING", CHANGE}, {"print", "PRINT_TICKET", PRINT},
-    {"admin", "ADMIN_UPDATE_FLIGHT", UPDATE}, {"notifications", "GET_NOTIFICATIONS", INBOX}
+    {"search", "SEARCH_FLIGHTS", "Search flights", SEARCH, GUEST | CUSTOMER | ADMIN},
+    {"register", "REGISTER", "Register an account", REGISTER, GUEST},
+    {"login", "LOGIN", "Log in", LOGIN, GUEST},
+    {"book", "BOOK_FLIGHT", "Book a ticket", BOOK, CUSTOMER},
+    {"tickets", "LIST_TICKETS", "My tickets", LIST, CUSTOMER},
+    {"ticket", "GET_TICKET", "View ticket details", GET, CUSTOMER},
+    {"print", "PRINT_TICKET", "Print ticket", PRINT, CUSTOMER},
+    {"change", "CHANGE_TICKET", "Change ticket", CHANGE, CUSTOMER},
+    {"cancel", "CANCEL_TICKET", "Cancel ticket", CANCEL, CUSTOMER},
+    {"notifications", "GET_NOTIFICATIONS", "View notifications", INBOX, CUSTOMER},
+    {"admin", "ADMIN_UPDATE_FLIGHT", "Update a flight", UPDATE, ADMIN},
+    {"logout", "LOGOUT", "Log out and exit", LOGOUT, CUSTOMER | ADMIN}
 };
 
 typedef struct {
     Socket socket;
     Mutex lock;
-    bool running, pending, completed, success;
+    bool running, pending, completed, success, choices_only;
+    MenuRole role;
     char id[33], session[49], expected_type[40], date[TIMESTAMP_SIZE];
     const Command *command;
+    RecentResults recent;
 } Client;
 
-static void show_commands(void)
+static void clear_suggestions(Suggestions *list)
 {
-    puts("register | login | logout | search | compare | book | bookings | booking\n"
-         "cancel | change | print | notifications | admin | help | quit");
+    free(list->items);
+    *list = (Suggestions){0};
 }
 
-static bool read_input(const char *label, char *value, int capacity)
+static void remember_rows(Suggestions *list, const Json *doc, int rows, bool flights)
 {
-    fputs(label, stdout);
-    fflush(stdout);
-    if (!fgets(value, capacity, stdin)) return false;
-    size_t length = strlen(value);
-    if (length && value[length - 1] == '\n') value[--length] = '\0';
-    else if (!feof(stdin)) {
-        int c;
-        while ((c = getchar()) != '\n' && c != EOF) {}
-        fputs("Input is too long.\n", stderr);
-        return false;
-    }
-    if (length && value[length - 1] == '\r') value[length - 1] = '\0';
-    return true;
-}
-
-static bool read_password(char *password, int capacity)
-{
-#ifdef _WIN32
-    HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
-    DWORD mode;
-    bool hidden = GetConsoleMode(input, &mode) && SetConsoleMode(input, mode & ~ENABLE_ECHO_INPUT);
-#else
-    struct termios mode;
-    bool hidden = false;
-    if (tcgetattr(STDIN_FILENO, &mode) == 0) {
-        struct termios quiet = mode;
-        quiet.c_lflag &= (tcflag_t)~ECHO;
-        hidden = tcsetattr(STDIN_FILENO, TCSANOW, &quiet) == 0;
-    }
-#endif
-    bool read = read_input("Password: ", password, capacity);
-    if (hidden) {
-#ifdef _WIN32
-        SetConsoleMode(input, mode);
-#else
-        tcsetattr(STDIN_FILENO, TCSANOW, &mode);
-#endif
-        puts("");
-    }
-    return read;
-}
-
-static bool read_count(const char *prompt, int min, int max, int *result)
-{
-    char answer[32], *end;
-    if (!read_input(prompt, answer, sizeof(answer))) return false;
-    errno = 0;
-    long count = strtol(answer, &end, 10);
-    if (errno || end == answer || *end || count < min || count > max) {
-        fprintf(stderr, "Enter a whole number from %d to %d.\n", min, max);
-        return false;
-    }
-    *result = (int)count;
-    return true;
-}
-
-static bool confirm(const char *label)
-{
-    char answer[16];
-    return read_input(label, answer, sizeof(answer)) && (strcmp(answer, "y") == 0 || strcmp(answer, "Y") == 0);
-}
-
-static void member(Buffer *object, const char *key)
-{
-    if (object->length && object->text[object->length - 1] != '{') buffer_add(object, ",");
-    buffer_string(object, key);
-    buffer_add(object, ":");
-}
-
-static void string_member(Buffer *object, const char *key, const char *value)
-{
-    member(object, key);
-    buffer_string(object, value);
-}
-
-static bool ask(Buffer *object, const char *key, const char *prompt, bool optional)
-{
-    char answer[512];
-    if (!read_input(prompt, answer, sizeof(answer))) return false;
-    if (!*answer && optional) return true;
-    if (!*answer) { fputs("A value is required.\n", stderr); return false; }
-    string_member(object, key, answer);
-    return !object->failed;
-}
-
-static bool ask_class(Buffer *object, bool required)
-{
-    char value[32];
-    if (!read_input("Seat class [ECONOMY, PREMIUM_ECONOMY, BUSINESS] (Enter for ECONOMY): ", value, sizeof(value)))
-        return false;
-    if (*value || required) string_member(object, "seatClass", *value ? value : "ECONOMY");
-    return !object->failed;
-}
-
-static bool credentials(Buffer *object, bool register_user)
-{
-    if (!ask(object, "username", "Username: ", false)) return false;
-    char password[160];
-    if (!read_password(password, sizeof(password)) || !*password) return false;
-    string_member(object, "password", password);
-    return !register_user || ask(object, "email", "Email for your e-ticket: ", false);
-}
-
-static bool trip_search(Buffer *object)
-{
-    int passengers;
-    if (!ask(object, "origin", "Origin airport (e.g. HAN): ", false) ||
-        !ask(object, "destination", "Destination airport (e.g. SGN): ", false) ||
-        !ask(object, "departDate", "Departure date (YYYY-MM-DD): ", false) ||
-        !ask(object, "returnDate", "Return date (Enter for one way): ", true) ||
-        !read_count("Passengers: ", 1, 1000, &passengers) || !ask_class(object, false)) return false;
-    member(object, "passengers");
-    buffer_format(object, "%d", passengers);
-    return !object->failed;
-}
-
-static bool trip_compare(Buffer *object)
-{
-    int count;
-    if (!ask_class(object, false) || !read_count("Number of flights to compare [2-5]: ", 2, 5, &count)) return false;
-    member(object, "flightIds");
-    buffer_add(object, "[");
-    for (int i = 0; i < count; ++i) {
-        char id[80];
-        if (!read_input("Flight ID: ", id, sizeof(id)) || !*id) return false;
-        if (i) buffer_add(object, ",");
-        buffer_string(object, id);
-    }
-    buffer_add(object, "]");
-    return !object->failed;
-}
-
-static bool trip_book(Buffer *object)
-{
-    int count;
-    if (!ask(object, "outboundFlightId", "Outbound flight ID: ", false) ||
-        !ask(object, "returnFlightId", "Return flight ID (Enter for one way): ", true) ||
-        !ask_class(object, true) || !read_count("Passengers [1-9]: ", 1, 9, &count)) return false;
-    member(object, "passengers");
-    buffer_add(object, "[");
-    for (int i = 0; i < count; ++i) {
-        printf("Passenger %d\n", i + 1);
-        buffer_add(object, i ? ",{": "{");
-        if (!ask(object, "fullName", "Full name: ", false) ||
-            !ask(object, "dob", "Date of birth (YYYY-MM-DD): ", false) ||
-            !ask(object, "idNumber", "Identity number: ", false)) return false;
-        buffer_add(object, "}");
-    }
-    buffer_add(object, "]");
-    return !object->failed && confirm("Buy these tickets using your balance? [y/N]: ");
-}
-
-static bool update_flight(Buffer *object)
-{
-    char action[24];
-    if (!ask(object, "flightId", "Flight ID: ", false) ||
-        !read_input("Action [DELAY, RESCHEDULE, CANCEL]: ", action, sizeof(action))) return false;
-    string_member(object, "action", action);
-    if (strcmp(action, "DELAY") == 0) {
-        int delay;
-        if (!read_count("Delay in minutes: ", 1, 10080, &delay)) return false;
-        member(object, "delayMinutes");
-        buffer_format(object, "%d", delay);
-    } else if (strcmp(action, "RESCHEDULE") == 0) {
-        if (!ask(object, "newDepartAt", "Departure (YYYY-MM-DDTHH:MM:SS+07:00): ", false) ||
-            !ask(object, "newArriveAt", "Arrival (YYYY-MM-DDTHH:MM:SS+07:00): ", false)) return false;
-    } else if (strcmp(action, "CANCEL") != 0) {
-        fputs("Enter DELAY, RESCHEDULE, or CANCEL.\n", stderr);
-        return false;
-    }
-    return ask(object, "reason", "Reason (optional): ", true) && confirm("Apply flight update? [y/N]: ");
-}
-
-static bool payload(Action action, Buffer *object)
-{
-    switch (action) {
-    case REGISTER: return credentials(object, true);
-    case LOGIN: return credentials(object, false);
-    case SEARCH: return trip_search(object);
-    case COMPARE: return trip_compare(object);
-    case BOOK: return trip_book(object);
-    case LIST: return ask(object, "status", "Status [TICKETED, CANCELLED, FLIGHT_CANCELLED] (optional): ", true);
-    case GET:
-    case PRINT: return ask(object, "bookingCode", "Booking code: ", false);
-    case CANCEL: return ask(object, "bookingCode", "Booking code: ", false) && confirm("Cancel booking? [y/N]: ");
-    case CHANGE:
-        return ask(object, "bookingCode", "Booking code: ", false) &&
-               ask(object, "legType", "Leg [OUTBOUND, RETURN]: ", false) &&
-               ask(object, "newFlightId", "Replacement flight ID: ", false) &&
-               confirm("Confirm the flight change? [y/N]: ");
-    case UPDATE: return update_flight(object);
-    case LOGOUT:
-    case INBOX: return true;
-    }
-    return false;
-}
-
-static const char *field_text(const Json *doc, int object, const char *key)
-{
-    return json_text(doc, json_get(doc, object, key));
-}
-
-static void pretty(Buffer *out, const Json *doc, int token, int depth)
-{
-    JsonType type = json_type(doc, token);
-    if (type != JSON_OBJECT && type != JSON_ARRAY) {
-        buffer_token(out, doc, token);
-        return;
-    }
-    buffer_add(out, type == JSON_OBJECT ? "{" : "[");
-    bool first = true;
-    for (int child = json_first(doc, token); child != JSON_NONE; child = json_next(doc, child)) {
-        if (!first) buffer_add(out, ",");
-        first = false;
-        buffer_format(out, "\n%*s", (depth + 1) * 2, "");
-        if (type == JSON_OBJECT) {
-            buffer_string(out, json_key(doc, child));
-            buffer_add(out, ": ");
+    clear_suggestions(list);
+    size_t count = 0;
+    for (int row = json_first(doc, rows); row != JSON_NONE; row = json_next(doc, row)) ++count;
+    if (!count) return;
+    list->items = calloc(count, sizeof(*list->items));
+    if (!list->items) return;
+    for (int row = json_first(doc, rows); row != JSON_NONE; row = json_next(doc, row)) {
+        const char *id = json_text_field(doc, row, flights ? "flightId" : "ticketCode");
+        if (!id || strlen(id) >= sizeof(list->items[0].id)) continue;
+        Suggestion *item = &list->items[list->count++];
+        strcpy(item->id, id);
+        if (flights) {
+            const char *origin = json_text_field(doc, row, "origin"), *dest = json_text_field(doc, row, "destination");
+            const char *dep = json_text_field(doc, row, "departAt"), *number = json_text_field(doc, row, "flightNo");
+            if (origin && dest && dep && number)
+                snprintf(item->description, sizeof(item->description), "%s  %s to %s  %s", number, origin, dest, dep);
+        } else {
+            const char *seat = json_text_field(doc, row, "seatClass");
+            const char *status = json_text_field(doc, row, "status");
+            long long paid;
+            if (seat && status && json_integer(doc, json_get(doc, row, "totalPaid"), &paid))
+                snprintf(item->description, sizeof(item->description), "%s  %s  %lld VND", status, seat, paid);
         }
-        pretty(out, doc, child, depth + 1);
     }
-    if (!first) buffer_format(out, "\n%*s", depth * 2, "");
-    buffer_add(out, type == JSON_OBJECT ? "}" : "]");
 }
 
-static void save_ticket(const Json *doc, int data)
+/* Only a reply to the foreground request updates its choices. An unsolicited notification never does. */
+static void remember_results(RecentResults *recent, Action action, const Json *doc, int data)
 {
-    const char *filename = field_text(doc, data, "filename");
-    int lines = json_get(doc, data, "lines");
-    if (!filename || strlen(filename) != 23 || strncmp(filename, "BK-", 3) || strcmp(filename + 19, ".txt") ||
-        strspn(filename + 3, "0123456789abcdef") != 16 || json_type(doc, lines) != JSON_ARRAY) {
-        fputs("The server supplied an invalid ticket file.\n", stderr);
+    if (action == SEARCH) {
+        remember_rows(&recent->outbound, doc, json_get(doc, data, "outbound"), true);
+    } else if (action == LIST) {
+        remember_rows(&recent->tickets, doc, json_get(doc, data, "tickets"), false);
+    } else if (action == BOOK) {
+        const char *code = json_text_field(doc, data, "ticketCode");
+        Suggestions *list = &recent->tickets;
+        if (!code || strlen(code) >= sizeof(list->items[0].id)) return;
+        Suggestion *items = realloc(list->items, (list->count + 1) * sizeof(*items));
+        if (!items) return;
+        list->items = items;
+        Suggestion *item = &list->items[list->count++];
+        strcpy(item->id, code);
+        snprintf(item->description, sizeof(item->description), "New ticket");
+    }
+}
+
+static bool show_ticket(const Json *doc, int lines)
+{
+    if (json_type(doc, lines) != JSON_ARRAY || json_first(doc, lines) == JSON_NONE) return false;
+    for (int line = json_first(doc, lines); line != JSON_NONE; line = json_next(doc, line))
+        if (!json_text(doc, line)) return false;
+
+    for (int line = json_first(doc, lines); line != JSON_NONE; line = json_next(doc, line))
+        puts(json_text(doc, line));
+    return true;
+}
+
+static void show_flights(const Json *doc, int rows)
+{
+    if (rows == JSON_NONE) return;
+    puts("\nOutbound flights");
+    if (json_first(doc, rows) == JSON_NONE) {
+        puts("  No matching flights. Try another date, cabin or passenger count.");
         return;
     }
-    for (int line = json_first(doc, lines); line != JSON_NONE; line = json_next(doc, line)) {
-        if (!json_text(doc, line)) { fputs("The ticket has an invalid text line.\n", stderr); return; }
+    for (int row = json_first(doc, rows); row != JSON_NONE; row = json_next(doc, row)) {
+        long long price, seats;
+        const char *id = json_text_field(doc, row, "flightId"), *depart = json_text_field(doc, row, "departAt");
+        const char *cabin = json_text_field(doc, row, "seatClass");
+        if (id && depart && cabin && json_integer(doc, json_get(doc, row, "price"), &price) &&
+            json_integer(doc, json_get(doc, row, "seatsLeft"), &seats))
+            printf("  %s  |  %.16s  |  %s  |  %lld VND  |  %lld seats\n", id, depart, cabin, price, seats);
     }
-    int copy = 0;
-    char local[40];
-    FILE *file;
-    do {
-        if (copy == 0) snprintf(local, sizeof(local), "%s", filename);
-        else snprintf(local, sizeof(local), "%.19s-%d.txt", filename, copy);
-        file = fopen(local, "wbx");
-        ++copy;
-    } while (!file && errno == EEXIST && copy <= 999);
-    if (!file) { perror("Could not save ticket"); return; }
-    for (int line = json_first(doc, lines); line != JSON_NONE; line = json_next(doc, line))
-        fprintf(file, "%s\n", json_text(doc, line));
-    bool saved = !ferror(file);
-    if (fclose(file) != 0) saved = false;
-    if (saved) printf("Saved %s\n", local);
-    else {
-        remove(local);
-        fputs("Could not write the ticket file.\n", stderr);
+}
+
+static bool show_ticket_error(const Json *doc, int data)
+{
+    long long fare, balance, shortfall;
+    if (json_integer(doc, json_get(doc, data, "required"), &fare) &&
+        json_integer(doc, json_get(doc, data, "balance"), &balance) &&
+        json_integer(doc, json_get(doc, data, "shortfall"), &shortfall)) {
+        printf("Fare: %lld VND. Balance: %lld VND. Short by %lld VND.\n", fare, balance, shortfall);
+        return true;
     }
+    int legs = json_get(doc, data, "unavailableLegs");
+    if (json_type(doc, legs) != JSON_ARRAY) return false;
+    for (int leg = json_first(doc, legs); leg != JSON_NONE; leg = json_next(doc, leg)) {
+        long long requested, left;
+        const char *kind = json_text_field(doc, leg, "legType"), *id = json_text_field(doc, leg, "flightId");
+        const char *cabin = json_text_field(doc, leg, "seatClass"), *reason = json_text_field(doc, leg, "reason");
+        if (!kind || !id || !cabin || !reason || !json_integer(doc, json_get(doc, leg, "requested"), &requested) ||
+            !json_integer(doc, json_get(doc, leg, "seatsLeft"), &left)) return false;
+        printf("%s %s (%s): %s. Requested %lld, available %lld.\n", kind, id, cabin, reason, requested, left);
+    }
+    return true;
+}
+
+static bool show_ticket_list(const Json *doc, int rows)
+{
+    if (json_type(doc, rows) != JSON_ARRAY) return false;
+    puts("My tickets");
+    if (json_first(doc, rows) == JSON_NONE) puts("No tickets match this status.");
+    for (int row = json_first(doc, rows); row != JSON_NONE; row = json_next(doc, row)) {
+        const char *ticket = json_text_field(doc, row, "ticketCode");
+        const char *status = json_text_field(doc, row, "status"), *seat = json_text_field(doc, row, "seatClass");
+        long long paid;
+        if (!ticket || !status || !seat || !json_integer(doc, json_get(doc, row, "totalPaid"), &paid))
+            return false;
+        printf("  Ticket code: %s | %s | %s | %lld VND\n", ticket, status, seat, paid);
+    }
+    return true;
+}
+
+static bool render_response(Client *client, const Json *doc, int data, const char *code, bool push)
+{
+    if (!push && client->success && client->choices_only) {
+        puts(json_first(doc, json_get(doc, data, "tickets")) == JSON_NONE ?
+             "This account has no saved tickets." : "Could not load your tickets.");
+        return true;
+    }
+    if (!push && client->success && client->command->action == SEARCH) {
+        show_flights(doc, json_get(doc, data, "outbound"));
+        if (!client->recent.outbound.count)
+            show_demo_hint();
+        return true;
+    }
+    if (!push && client->success) {
+        if (client->command->action == LIST) return show_ticket_list(doc, json_get(doc, data, "tickets"));
+        int lines = json_get(doc, data, "lines");
+        if (client->command->action == PRINT) return show_ticket(doc, lines);
+        if (client->command->action == BOOK && lines != JSON_NONE && show_ticket(doc, lines)) {
+            long long balance;
+            if (json_integer(doc, json_get(doc, data, "balanceAfter"), &balance))
+                printf("Remaining balance: %lld VND\n", balance);
+            return true;
+        }
+    }
+    Buffer output = {0};
+    if (!push && !client->success) {
+        const char *message = json_text_field(doc, 0, "message");
+        puts(message ? message : code);
+        if (show_ticket_error(doc, data)) return true;
+        if (json_first(doc, data) == JSON_NONE) return true;
+    } else if (!push) {
+        buffer_string(&output, code);
+        const char *message = json_text_field(doc, 0, "message");
+        if (message) {
+            buffer_add(&output, " ");
+            buffer_string(&output, message);
+        }
+        buffer_add(&output, "\n");
+    }
+    buffer_pretty(&output, doc, data, 0);
+    if (!output.failed) puts(output.text);
+    else fputs("The response is too large to format in the terminal.\n", stderr);
+    buffer_free(&output);
+    return true;
 }
 
 static bool display_message(Client *client, const Json *doc)
 {
-    const char *type = field_text(doc, 0, "type");
-    const char *date = field_text(doc, 0, "date");
+    const char *type = json_text_field(doc, 0, "type");
+    const char *date = json_text_field(doc, 0, "date");
     int id_token = json_get(doc, 0, "id"), session_token = json_get(doc, 0, "sessionId");
     int code_token = json_get(doc, 0, "code"), data = json_get(doc, 0, "data");
     const char *id = json_text(doc, id_token), *session = json_text(doc, session_token);
@@ -323,31 +229,25 @@ static bool display_message(Client *client, const Json *doc)
         bool success = strcmp(code, "OK") == 0;
         bool login = client->command->action == LOGIN || client->command->action == REGISTER;
         if (login && success) {
+            const char *role = json_text_field(doc, data, "role");
+            if (!role || (strcmp(role, "ADMIN") && strcmp(role, "USER"))) return false;
             if (!session || strlen(session) != sizeof(client->session) - 1) return false;
             memcpy(client->session, session, sizeof(client->session));
+            client->role = strcmp(role, "ADMIN") == 0 ? ADMIN : CUSTOMER;
         } else if (*client->session ? (!session || strcmp(session, client->session))
                                    : json_type(doc, session_token) != JSON_NULL) return false;
         client->success = success;
+        if (success) remember_results(&client->recent, client->command->action, doc, data);
         client->completed = true;
         client->pending = false;
+        if (success && client->choices_only && client->recent.tickets.count) return true;
     }
-    Buffer output = {0};
-    if (push) buffer_add(&output, "\nFlight notification\n");
-    else {
-        buffer_string(&output, code);
-        const char *message = field_text(doc, 0, "message");
-        if (message) {
-            buffer_add(&output, " ");
-            buffer_string(&output, message);
-        }
-        buffer_add(&output, "\n");
-    }
-    pretty(&output, doc, data, 0);
-    if (!output.failed) puts(output.text);
-    else fputs("The response is too large to format in the terminal.\n", stderr);
-    buffer_free(&output);
-    if (!push && client->success && client->command->action == PRINT) save_ticket(doc, data);
-    return true;
+    static const char divider[] = "------------------";
+    printf("\n%s\n%s\n", divider, push ? "Server notification" : "Server response");
+    bool valid = render_response(client, doc, data, code, push);
+    puts(divider);
+    fflush(stdout);
+    return valid;
 }
 
 static void *receive_messages(void *argument)
@@ -355,6 +255,10 @@ static void *receive_messages(void *argument)
     Client *client = argument;
     LineReader reader = {0};
     for (;;) {
+        mutex_lock(&client->lock);
+        bool running = client->running;
+        mutex_unlock(&client->lock);
+        if (!running) break;
         LineResult result = net_line(client->socket, &reader, 500);
         if (result == LINE_AGAIN && (!reader.started || monotonic_ms() - reader.started <= 15000)) continue;
         if (result != LINE_READY) break;
@@ -378,50 +282,152 @@ static void *receive_messages(void *argument)
     return NULL;
 }
 
-static bool send_request(Client *client, const Command *command, const Buffer *data)
+typedef enum { REPLIED, LOCAL_ERROR, DISCONNECTED_BEFORE_SEND, REPLY_UNKNOWN } RequestResult;
+
+static RequestResult send_request(Client *client, const Command *command, const char *data, bool choices_only)
 {
     mutex_lock(&client->lock);
-    if (!client->running || !random_hex(client->id, 16)) {
+    if (!client->running) {
         mutex_unlock(&client->lock);
-        return false;
+        return DISCONNECTED_BEFORE_SEND;
+    }
+    if (!random_hex(client->id, 16)) {
+        mutex_unlock(&client->lock);
+        fputs("Could not create a request ID. Please try again.\n", stderr);
+        return LOCAL_ERROR;
     }
     client->pending = true;
     client->completed = false;
     client->command = command;
+    client->choices_only = choices_only;
     time_format(time_now(), client->date);
     snprintf(client->expected_type, sizeof(client->expected_type), "%s_RESP", command->type);
     Buffer frame = {0};
-    buffer_add(&frame, "{");
-    string_member(&frame, "type", command->type);
-    string_member(&frame, "id", client->id);
-    string_member(&frame, "sessionId", *client->session ? client->session : NULL);
-    string_member(&frame, "date", client->date);
-    member(&frame, "data");
-    buffer_add(&frame, data->text);
+    buffer_envelope(&frame, command->type, client->id, *client->session ? client->session : NULL, client->date);
+    buffer_member(&frame, "data");
+    buffer_add(&frame, data);
     buffer_add(&frame, "}\n");
     mutex_unlock(&client->lock);
-    bool sent = !frame.failed && net_send(client->socket, frame.text, frame.length);
+    if (frame.failed) {
+        buffer_free(&frame);
+        mutex_lock(&client->lock);
+        client->pending = false;
+        mutex_unlock(&client->lock);
+        fputs("Could not encode the request.\n", stderr);
+        return LOCAL_ERROR;
+    }
+    bool sent = net_send(client->socket, frame.text, frame.length);
     buffer_free(&frame);
-    if (!sent) return false;
+    if (!sent) return REPLY_UNKNOWN;
 
     long long until = monotonic_ms() + 15000;
     while (monotonic_ms() < until) {
         mutex_lock(&client->lock);
         bool completed = client->completed, running = client->running;
         mutex_unlock(&client->lock);
-        if (completed) return true;
-        if (!running) return false;
+        if (completed) return REPLIED;
+        if (!running) return REPLY_UNKNOWN;
         sleep_ms(20);
     }
-    return false;
+    return REPLY_UNKNOWN;
 }
 
-static const Command *lookup(const char *text)
+static bool connect_client(Client *client, Thread *receiver, const char *address, const char *port)
 {
-    for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); ++i) {
-        if (strcmp(text, commands[i].command) == 0) return &commands[i];
+    client->socket = net_connect(address, port);
+    if (client->socket == BAD_SOCKET) {
+        fprintf(stderr, "Could not connect to %s:%s.\n", address, port);
+        return false;
     }
+    client->running = true;
+    if (!thread_start(receiver, receive_messages, client)) {
+        fputs("Could not start the socket receiver.\n", stderr);
+        net_close(client->socket);
+        client->socket = BAD_SOCKET;
+        client->running = false;
+        return false;
+    }
+    return true;
+}
+
+static void disconnect_client(Client *client, Thread *receiver)
+{
+    if (client->socket == BAD_SOCKET) return;
+    mutex_lock(&client->lock);
+    client->running = false;
+    mutex_unlock(&client->lock);
+    net_shutdown(client->socket);
+    thread_join(*receiver);
+    net_close(client->socket);
+    client->socket = BAD_SOCKET;
+    client->pending = client->completed = client->success = false;
+    client->role = GUEST;
+    client->session[0] = '\0';
+    clear_suggestions(&client->recent.outbound);
+    clear_suggestions(&client->recent.tickets);
+}
+
+static size_t show_menu(MenuRole role, const Command **choices)
+{
+    const char *title = role == GUEST ? "Guest" : role == ADMIN ? "Admin" : "Customer";
+    static const char border[] = "+----------------------------------+";
+    char row[64];
+    snprintf(row, sizeof(row), "Flight Ticket | %s menu", title);
+    putchar('\n');
+    puts(border);
+    printf("| %-32s |\n", row);
+    puts(border);
+    size_t count = 0;
+    for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); ++i) {
+        if (commands[i].roles & role) {
+            choices[count++] = &commands[i];
+            snprintf(row, sizeof(row), "%2zu. %s", count, commands[i].label);
+            printf("| %-32s |\n", row);
+        }
+    }
+    printf("| %-32s |\n", " 0. Exit");
+    puts(border);
+    puts("Press Esc at any prompt to go back one step.");
+    return count;
+}
+
+static const Command *lookup(const char *text, const Command **choices, size_t count)
+{
+    if (strcmp(text, "bookings") == 0) text = "tickets";
+    else if (strcmp(text, "booking") == 0) text = "ticket";
+    char *end;
+    long number = strtol(text, &end, 10);
+    if (*end == '\0' && number >= 1 && (unsigned long)number <= count) return choices[number - 1];
+    for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); ++i)
+        if (strcmp(text, commands[i].command) == 0) return &commands[i];
     return NULL;
+}
+
+static RequestResult run_command(Client *client, const Command *command, Thread *receiver,
+                                 const char *address, const char *port)
+{
+    if (command->action == GET && client->role == CUSTOMER) {
+        const Command *list = lookup("tickets", NULL, 0);
+        RequestResult result = send_request(client, list, "{}", true);
+        if (result != REPLIED || !client->success || !client->recent.tickets.count) return result;
+    }
+
+    Buffer body = {0};
+    buffer_add(&body, "{");
+    bool ready = fill_request(command->action, &body, &client->recent);
+    buffer_add(&body, "}");
+    RequestResult result = LOCAL_ERROR;
+    if (body.failed) fputs("Could not encode the request.\n", stderr);
+    else if (ready) {
+        result = send_request(client, command, body.text, false);
+        if (result == DISCONNECTED_BEFORE_SEND && client->role == GUEST) {
+            disconnect_client(client, receiver);
+            if (connect_client(client, receiver, address, port))
+                result = send_request(client, command, body.text, false);
+        }
+    }
+    buffer_free(&body);
+    return result;
 }
 
 int main(int argc, char **argv)
@@ -433,16 +439,9 @@ int main(int argc, char **argv)
     const char *address = argc > 1 ? argv[1] : "127.0.0.1";
     const char *port = argc > 2 ? argv[2] : "9000";
     if (!net_start()) { fputs("Could not initialize sockets.\n", stderr); return 1; }
-    Client client = {.socket = net_connect(address, port), .lock = MUTEX_INIT, .running = true};
-    if (client.socket == BAD_SOCKET) {
-        fprintf(stderr, "Could not connect to %s:%s.\n", address, port);
-        net_stop();
-        return 1;
-    }
+    Client client = {.socket = BAD_SOCKET, .lock = MUTEX_INIT, .role = GUEST};
     Thread receiver;
-    if (!thread_start(&receiver, receive_messages, &client)) {
-        fputs("Could not start the socket receiver.\n", stderr);
-        net_close(client.socket);
+    if (!connect_client(&client, &receiver, address, port)) {
         net_stop();
         return 1;
     }
@@ -452,37 +451,43 @@ int main(int argc, char **argv)
     SetConsoleOutputCP(CP_UTF8);
 #endif
     printf("Connected to %s:%s\n", address, port);
-    show_commands();
     char input[80];
-    int status = 0;
-    while (read_input("flight> ", input, sizeof(input))) {
-        if (!*input) continue;
-        if (strcmp(input, "quit") == 0) break;
-        if (strcmp(input, "help") == 0) { show_commands(); continue; }
-        const Command *command = lookup(input);
-        if (!command) { fputs("Unknown command. Enter help for the command list.\n", stderr); continue; }
-        Buffer body = {0};
-        buffer_add(&body, "{");
-        bool ready = payload(command->action, &body);
-        buffer_add(&body, "}");
-        if (body.failed) fputs("Could not encode the request.\n", stderr);
-        bool send = ready && !body.failed;
-        bool completed = !send || send_request(&client, command, &body);
-        buffer_free(&body);
-        if (!completed) {
-            fprintf(stderr, "No reply received. Last request ID: %s\n", client.id);
-            status = 1;
-            break;
+    for (;;) {
+        const Command *choices[sizeof(commands) / sizeof(commands[0])];
+        mutex_lock(&client.lock);
+        size_t count = show_menu(client.role, choices);
+        mutex_unlock(&client.lock);
+        InputResult selection = input_text("Choose an option: ", input, sizeof(input));
+        if (selection == INPUT_END) break;
+        if (selection == INPUT_BACK) continue;
+        if (!*input || strcmp(input, "help") == 0) continue;
+        if (strcmp(input, "0") == 0 || strcmp(input, "quit") == 0) break;
+        const Command *command = lookup(input, choices, count);
+        if (!command) { fprintf(stderr, "Choose a number from 0 to %zu.\n", count); continue; }
+        mutex_lock(&client.lock);
+        bool running = client.running;
+        mutex_unlock(&client.lock);
+        if (!running) {
+            bool signed_in = client.role != GUEST;
+            disconnect_client(&client, &receiver);
+            if (signed_in) { puts("Your connection ended. Please log in again."); continue; }
+            if (!connect_client(&client, &receiver, address, port)) continue;
         }
-        if (send && command->action == LOGOUT && client.success) break;
+        RequestResult result = run_command(&client, command, &receiver, address, port);
+        if (result == REPLIED && command->action == LOGOUT && client.success) break;
+        if (result == DISCONNECTED_BEFORE_SEND || result == REPLY_UNKNOWN) {
+            if (result == REPLY_UNKNOWN)
+                fprintf(stderr, "No reply received for request %s. Its outcome is unknown.\n", client.id);
+            else puts("The connection closed before the request was sent.");
+            if (client.role != GUEST) puts("Please log in again.");
+            disconnect_client(&client, &receiver);
+        }
     }
-    net_shutdown(client.socket);
-    thread_join(receiver);
-    net_close(client.socket);
+    disconnect_client(&client, &receiver);
     net_stop();
 #ifdef _WIN32
     if (input_page) SetConsoleCP(input_page);
     if (output_page) SetConsoleOutputCP(output_page);
 #endif
-    return status;
+    return 0;
 }
