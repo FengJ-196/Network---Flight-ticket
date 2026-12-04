@@ -1,6 +1,8 @@
 # Flight booking protocol — discussion draft
 
-Historical discussion draft. The current proposal uses the expanded FBP names in `Design-Review` and NDJSON; see [README](../Design-Review/README.md) and [design-review.md](../Design-Review/design-review.md) for source precedence and differences. The workspace/exercise references below describe the earlier discussion context.
+Current implementation: booking a flight issues one ticket with a single `T-` code. The earlier design below predates this change. [Current ticket operations](../code/README.md#ticket-operations)
+
+Historical discussion draft. The [implemented protocol](../reports/final-report/message-catalog.pdf) documents the current commands and fields.
 
 Current R7 scope is confirmed: real email only; SMS options and delivery simulation discussed below are historical alternatives, not the selected design.
 

@@ -1,6 +1,8 @@
 # Flight application — use cases, flows, and errors
 
-Historical discussion draft. Current review deliverables and explicit differences are indexed in [README](../Design-Review/README.md) and [design-review.md](../Design-Review/design-review.md). Use the message/business specifications in `Design-Review` for the current proposed contract.
+Current implementation: booking a flight issues one ticket with a single `T-` code. The earlier design below predates this change. [Current ticket operations](../code/README.md#ticket-operations)
+
+Historical discussion draft. The [implemented protocol](../reports/final-report/message-catalog.pdf) documents the current commands and fields.
 
 Current R7 scope is confirmed: real email only; SMS options and delivery simulation discussed below are historical alternatives, not the selected design.
 

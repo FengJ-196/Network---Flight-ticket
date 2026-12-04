@@ -41,10 +41,13 @@ The application allows users to search, compare, and book flight tickets online 
 - Standard paid booking less than 2 hours before departure: `E_CANCEL_NOT_ALLOWED`.
 - Disrupted booking before departure: full fare refund, including within 2 hours.
 - Live `PENDING_PAYMENT`: release the hold, refund nothing.
-- Keep cancellation simple: direct apply with the booking code and retry key; an optional preview needs no stored quote. Change-flight fees and quotes remain separate proposed rules.
+- Keep cancellation simple: direct apply with the ticket code and retry key; an optional preview needs no stored quote. Change-flight fees and quotes remain separate proposed rules.
 
 
 
 11/10 Review : 
 - Remove unecessary parts : FTTP ????
-- Dive into the design of message catalog -> attributes, error 
+- Dive into the design of message catalog -> attributes, error
+### One ticket code
+
+Booking is the act of purchasing a ticket. A successful purchase issues one ticket code in the form `T-` followed by 16 lowercase hexadecimal digits. Customers use that same code to view, change, cancel and print the ticket, and receive it by email.
