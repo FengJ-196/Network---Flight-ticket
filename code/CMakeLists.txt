@@ -5,7 +5,7 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 
-add_library(flight_common common/net.c common/json.c common/timeutil.c common/crypto.c)
+add_library(flight_common common/net.c common/protocol.c common/json.c common/timeutil.c common/crypto.c)
 target_include_directories(flight_common PUBLIC common)
 
 add_executable(flight_server server/main.c server/store.c server/handlers.c server/mail.c)
