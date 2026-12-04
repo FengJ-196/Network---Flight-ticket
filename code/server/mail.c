@@ -16,7 +16,7 @@ typedef enum { MAIL_SENT, MAIL_RETRY, MAIL_AUTH_NEEDED } Delivery;
 typedef struct {
     long long id;
     int attempts;
-    char recipient[255], booking[65], ticket[65];
+    char recipient[255], ticket_code[65];
 } MailJob;
 
 typedef struct {
@@ -27,16 +27,15 @@ typedef struct {
 static bool next_job(Store *store, MailJob *job)
 {
     store_lock(store);
-    Statement *row = store_query(store, "SELECT id,recipient,booking,ticket,attempts FROM mail_jobs "
+    Statement *row = store_query(store, "SELECT id,recipient,ticket_code,attempts FROM mail_jobs "
         "WHERE status IN ('QUEUED','FAILED') AND attempts<? AND next_attempt<=? ORDER BY id LIMIT 1",
         "it", MAX_ATTEMPTS, time_now());
     bool found = store_row(store, row);
     if (found) {
         job->id = store_int(row, 0);
         snprintf(job->recipient, sizeof(job->recipient), "%s", store_text(row, 1));
-        snprintf(job->booking, sizeof(job->booking), "%s", store_text(row, 2));
-        snprintf(job->ticket, sizeof(job->ticket), "%s", store_text(row, 3));
-        job->attempts = (int)store_int(row, 4) + 1;
+        snprintf(job->ticket_code, sizeof(job->ticket_code), "%s", store_text(row, 2));
+        job->attempts = (int)store_int(row, 3) + 1;
     }
     store_end(store, row);
     if (found) found = store_write(store, "UPDATE mail_jobs SET status='SENDING' WHERE id=?", "t", job->id);
@@ -118,10 +117,8 @@ static Delivery gmail_send(const Buffer *command, const MailJob *job)
     Buffer payload = {0};
     buffer_add(&payload, "{\"recipient\":");
     buffer_string(&payload, job->recipient);
-    buffer_add(&payload, ",\"booking\":");
-    buffer_string(&payload, job->booking);
-    buffer_add(&payload, ",\"ticket\":");
-    buffer_string(&payload, job->ticket);
+    buffer_add(&payload, ",\"ticketCode\":");
+    buffer_string(&payload, job->ticket_code);
     buffer_add(&payload, "}");
     if (payload.failed) {
         buffer_free(&payload);
@@ -168,7 +165,7 @@ static void *deliver_mail(void *argument)
         time_format(time_now(), date);
         store_lock(store);
         store_write(store, "UPDATE mail_jobs SET status=CASE WHEN ?='SENT' THEN 'SENT' "
-                           "WHEN EXISTS(SELECT 1 FROM bookings WHERE code=mail_jobs.booking AND status='TICKETED') "
+                           "WHEN EXISTS(SELECT 1 FROM tickets WHERE code=mail_jobs.ticket_code AND status='TICKETED') "
                            "THEN ? ELSE 'CANCELLED' END, attempts=?,next_attempt=? WHERE id=?",
                     "ssitt", status, status, attempts, retry_at, job.id);
         store_unlock(store);
@@ -194,8 +191,8 @@ void mail_start(Store *store)
         return;
     }
     store_lock(store);
-    bool reset = store_write(store, "UPDATE mail_jobs SET status=CASE WHEN EXISTS(SELECT 1 FROM bookings "
-        "WHERE code=mail_jobs.booking AND status='TICKETED') THEN 'QUEUED' ELSE 'CANCELLED' END "
+    bool reset = store_write(store, "UPDATE mail_jobs SET status=CASE WHEN EXISTS(SELECT 1 FROM tickets "
+        "WHERE code=mail_jobs.ticket_code AND status='TICKETED') THEN 'QUEUED' ELSE 'CANCELLED' END "
         "WHERE status='SENDING'", "");
     store_unlock(store);
     if (!reset) {

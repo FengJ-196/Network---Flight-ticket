@@ -9,6 +9,8 @@ add_library(flight_common common/net.c common/protocol.c common/json.c common/ti
 target_include_directories(flight_common PUBLIC common)
 
 add_executable(flight_server server/main.c server/store.c server/handlers.c server/mail.c)
+include(db/embed_migrations.cmake)
+target_include_directories(flight_server PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 add_executable(flight_client client/main.c)
 target_compile_definitions(flight_server PRIVATE FLIGHT_GMAIL_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/server/gmail.mjs")
 target_link_libraries(flight_server PRIVATE flight_common)

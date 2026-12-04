@@ -9,6 +9,7 @@
 
 long long time_now(void);
 bool time_date(const char *text, long long *local_day);
+bool time_birth_date(const char *text);
 bool time_timestamp(const char *text, long long *epoch);
 void time_format(long long epoch, char result[TIMESTAMP_SIZE]);
 

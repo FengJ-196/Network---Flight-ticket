@@ -1,4 +1,5 @@
 #include "handlers.h"
+#include "protocol.h"
 #include "crypto.h"
 #include "timeutil.h"
 
@@ -27,14 +28,14 @@ typedef struct {
 } Flight;
 
 typedef struct {
-    char code[ID_SIZE], ticket[ID_SIZE], status[20], seat_class[20];
+    char code[ID_SIZE], status[20], seat_class[20];
     int pax, legs;
     long long user, paid, accepted_depart[2];
     Flight flights[2];
-} Booking;
+} Ticket;
 
 static const char *const class_names[] = {"ECONOMY", "PREMIUM_ECONOMY", "BUSINESS"};
-static const char *const booking_states[] = {"TICKETED", "CANCELLED", "FLIGHT_CANCELLED"};
+static const char *const ticket_states[] = {"TICKETED", "CANCELLED", "FLIGHT_CANCELLED"};
 
 static void fail(Request *request, const char *code, const char *message)
 {
@@ -50,28 +51,14 @@ static void invalid(Request *request, const char *field)
 
 static void missing(Request *request)
 {
-    fail(request, "E_NOT_FOUND", "Flight or booking not found.");
-}
-
-static void unavailable(Request *request, const Flight *flight)
-{
-    fail(request, "E_SEATS_UNAVAILABLE", "Requested flight or seats are unavailable.");
-    if (flight) buffer_format(&request->reply->data, "{\"seatsLeft\":%d}", flight->seats);
+    fail(request, "E_NOT_FOUND", "Flight or ticket not found.");
 }
 
 static void insufficient(Request *request, long long required, long long balance)
 {
     fail(request, "E_INSUFFICIENT_BALANCE", "Account balance is below the required fare.");
-    buffer_format(&request->reply->data, "{\"required\":%lld,\"balance\":%lld}", required, balance);
-}
-
-static bool bounded_text(const char *value, size_t minimum, size_t maximum)
-{
-    if (!value || strlen(value) < minimum || strlen(value) > maximum) return false;
-    for (const unsigned char *p = (const unsigned char *)value; *p; ++p) {
-        if (*p < 0x20 || *p == 0x7f) return false;
-    }
-    return true;
+    buffer_format(&request->reply->data, "{\"required\":%lld,\"balance\":%lld,\"shortfall\":%lld}",
+                  required, balance, required - balance);
 }
 
 static const char *text_field(Request *request, const char *name, size_t max, bool optional)
@@ -79,7 +66,7 @@ static const char *text_field(Request *request, const char *name, size_t max, bo
     int token = json_get(request->doc, request->data, name);
     if (token == JSON_NONE && optional) return NULL;
     const char *value = json_text(request->doc, token);
-    if (!bounded_text(value, 1, max)) {
+    if (!protocol_text(value, 1, max)) {
         invalid(request, name);
         return NULL;
     }
@@ -109,46 +96,30 @@ static const char *seat_class(Request *request, bool optional)
     return NULL;
 }
 
-static void key_string(Buffer *out, const char *name, const char *value)
-{
-    buffer_format(out, "\"%s\":", name);
-    buffer_string(out, value);
-}
-
-static void key_time(Buffer *out, const char *name, long long epoch)
+static void time_member(Buffer *out, const char *name, long long epoch)
 {
     char timestamp[TIMESTAMP_SIZE];
     time_format(epoch, timestamp);
-    key_string(out, name, timestamp);
+    buffer_string_member(out, name, timestamp);
 }
 
 static void flight_json(Buffer *out, const Flight *flight, bool comparison, const char *leg)
 {
     buffer_add(out, "{");
-    if (leg) {
-        key_string(out, "legType", leg);
-        buffer_add(out, ",");
-    }
-    key_string(out, "flightId", flight->id);
-    buffer_add(out, ",");
-    key_string(out, "airline", flight->airline);
-    buffer_add(out, ",");
-    key_time(out, "departAt", flight->depart);
-    buffer_add(out, ",");
-    key_time(out, "arriveAt", flight->arrive);
+    if (leg) buffer_string_member(out, "legType", leg);
+    buffer_string_member(out, "flightId", flight->id);
+    buffer_string_member(out, "airline", flight->airline);
+    time_member(out, "departAt", flight->depart);
+    time_member(out, "arriveAt", flight->arrive);
     buffer_format(out, ",\"durationMin\":%lld,\"price\":%d", (flight->arrive - flight->depart) / 60,
                   flight->price);
     if (!comparison) {
-        buffer_add(out, ",");
-        key_string(out, "flightNo", flight->number);
-        buffer_add(out, ",");
-        key_string(out, "origin", flight->origin);
-        buffer_add(out, ",");
-        key_string(out, "destination", flight->destination);
-        buffer_add(out, ",");
-        key_string(out, "seatClass", flight->seat_class);
-        buffer_format(out, ",\"seatsLeft\":%d,", flight->seats);
-        key_string(out, "status", flight->status);
+        buffer_string_member(out, "flightNo", flight->number);
+        buffer_string_member(out, "origin", flight->origin);
+        buffer_string_member(out, "destination", flight->destination);
+        buffer_string_member(out, "seatClass", flight->seat_class);
+        buffer_format(out, ",\"seatsLeft\":%d", flight->seats);
+        buffer_string_member(out, "status", flight->status);
     }
     buffer_add(out, "}");
 }
@@ -185,19 +156,29 @@ static bool flight_find(Request *request, const char *id, const char *class_name
     return found;
 }
 
-static bool available_flight(Request *request, const char *id, const char *class_name, int pax, Flight *flight)
+static bool available_flight(Request *request, const char *id, const char *leg,
+                             const char *class_name, int pax, Flight *flight)
 {
-    if (!flight_find(request, id, class_name, flight)) {
-        Flight economy;
-        if (flight_find(request, id, class_names[0], &economy)) unavailable(request, NULL);
-        else missing(request);
-        return false;
-    }
-    if (flight->depart <= request->now || strcmp(flight->status, "CANCELLED") == 0 || flight->seats < pax) {
-        unavailable(request, flight);
-        return false;
-    }
-    return true;
+    bool offered = flight_find(request, id, class_name, flight);
+    bool exists = offered || flight_find(request, id, class_names[0], flight);
+    const char *reason;
+    int seats = 0;
+    if (!exists) reason = "Unknown flight ID";
+    else if (!strcmp(flight->status, "CANCELLED")) reason = "Flight cancelled";
+    else if (flight->depart <= request->now) reason = "Flight departed";
+    else if (!offered) reason = "Cabin not offered";
+    else if (flight->seats < pax) { reason = "Too few seats"; seats = flight->seats; }
+    else return true;
+
+    fail(request, exists ? "E_SEATS_UNAVAILABLE" : "E_NOT_FOUND", "Requested flight is unavailable.");
+    Buffer *out = &request->reply->data;
+    buffer_add(out, "{\"unavailableLegs\":[{");
+    buffer_string_member(out, "legType", leg);
+    buffer_string_member(out, "flightId", id);
+    buffer_string_member(out, "seatClass", class_name);
+    buffer_string_member(out, "reason", reason);
+    buffer_format(out, ",\"requested\":%d,\"seatsLeft\":%d}],\"seatsLeft\":%d}", pax, seats, seats);
+    return false;
 }
 
 static long long scalar(Store *store, const char *sql, long long parameter)
@@ -237,12 +218,20 @@ static void start_session(Request *request, long long user, const char *username
     session->notification_cursor = scalar(request->store,
         "SELECT coalesce(max(id),0) FROM notifications WHERE user=?", user);
     Buffer *out = &request->reply->data;
-    buffer_format(out, "{\"userId\":\"u-%lld\",", user);
-    key_string(out, "username", username);
-    buffer_add(out, ",");
-    key_string(out, "role", admin ? "ADMIN" : "USER");
+    buffer_format(out, "{\"userId\":\"u-%lld\"", user);
+    buffer_string_member(out, "username", username);
+    buffer_string_member(out, "role", admin ? "ADMIN" : "USER");
     if (!admin) buffer_format(out, ",\"balance\":%lld", balance(request, user));
     buffer_add(out, "}");
+}
+
+static const char *password_field(Request *request)
+{
+    const char *value = json_text_field(request->doc, request->data, "password");
+    if (password_has_text(value)) return value;
+    fail(request, "E_VALIDATION", "Enter a password with at least one non-whitespace character.");
+    request->reply->field = "password";
+    return NULL;
 }
 
 static void register_user(Request *request)
@@ -254,12 +243,8 @@ static void register_user(Request *request)
         invalid(request, "username");
         return;
     }
-    const char *password = text_field(request, "password", 128, false);
+    const char *password = password_field(request);
     if (!password) return;
-    if (strlen(password) < 6) {
-        invalid(request, "password");
-        return;
-    }
     const char *email = text_field(request, "email", 254, false);
     if (!email_address(email)) {
         invalid(request, "email");
@@ -291,7 +276,7 @@ static void login(Request *request)
 {
     const char *username = text_field(request, "username", 32, false);
     if (!username) return;
-    const char *password = text_field(request, "password", 128, false);
+    const char *password = password_field(request);
     if (!password) return;
     Store *store = request->store;
     Statement *row = store_query(store, "SELECT id,salt,hash,role FROM users WHERE username=?", "s", username);
@@ -346,23 +331,14 @@ static void search(Request *request)
         invalid(request, "destination"); return;
     }
     const char *date = text_field(request, "departDate", 10, false);
-    long long depart_day, return_day = 0;
+    long long depart_day;
     if (!time_date(date, &depart_day)) { invalid(request, "departDate"); return; }
-    const char *return_date = text_field(request, "returnDate", 10, true);
-    if (request->reply->message) return;
-    if (return_date && (!time_date(return_date, &return_day) || return_day < depart_day)) {
-        invalid(request, "returnDate"); return;
-    }
     int count;
     if (!integer_field(request, "passengers", 1, 1000, &count)) return;
     const char *class_name = seat_class(request, true);
     if (!class_name) return;
     buffer_add(&request->reply->data, "{\"outbound\":");
     search_leg(request, origin, destination, depart_day, count, class_name);
-    if (return_date) {
-        buffer_add(&request->reply->data, ",\"inbound\":");
-        search_leg(request, destination, origin, return_day, count, class_name);
-    }
     buffer_add(&request->reply->data, "}");
 }
 
@@ -376,7 +352,7 @@ static void compare(Request *request)
     int count = 0;
     for (int item = json_first(request->doc, list); item != JSON_NONE; item = json_next(request->doc, item)) {
         const char *id = json_text(request->doc, item);
-        if (count == 5 || !bounded_text(id, 1, ID_SIZE - 1)) { invalid(request, "flightIds"); return; }
+        if (count == 5 || !protocol_text(id, 1, ID_SIZE - 1)) { invalid(request, "flightIds"); return; }
         for (int i = 0; i < count; ++i) {
             if (strcmp(ids[i], id) == 0) { invalid(request, "flightIds"); return; }
         }
@@ -396,16 +372,10 @@ static void compare(Request *request)
         if (i) buffer_add(out, ",");
         flight_json(out, &flights[i], true, NULL);
     }
-    buffer_add(out, "],");
-    key_string(out, "cheapestFlightId", ids[cheapest]);
-    buffer_add(out, ",");
-    key_string(out, "fastestFlightId", ids[fastest]);
+    buffer_add(out, "]");
+    buffer_string_member(out, "cheapestFlightId", ids[cheapest]);
+    buffer_string_member(out, "fastestFlightId", ids[fastest]);
     buffer_add(out, "}");
-}
-
-static bool checked_date(const char *text, long long *day)
-{
-    return time_date(text, day) && *day <= (time_now() + LOCAL_OFFSET) / DAY_SECONDS;
 }
 
 static int passengers(Request *request, Buffer *output)
@@ -415,16 +385,15 @@ static int passengers(Request *request, Buffer *output)
     const char *identities[PASSENGER_LIMIT];
     int count = 0;
     for (int row = json_first(request->doc, array); row != JSON_NONE; row = json_next(request->doc, row)) {
-        const char *name = json_text(request->doc, json_get(request->doc, row, "fullName"));
-        const char *dob = json_text(request->doc, json_get(request->doc, row, "dob"));
-        const char *id = json_text(request->doc, json_get(request->doc, row, "idNumber"));
+        const char *name = json_text_field(request->doc, row, "fullName");
+        const char *dob = json_text_field(request->doc, row, "dob");
+        const char *id = json_text_field(request->doc, row, "idNumber");
         int fields = 0;
         for (int field = json_first(request->doc, row); field != JSON_NONE; field = json_next(request->doc, field))
             ++fields;
-        long long birth_day;
         if (count == PASSENGER_LIMIT || json_type(request->doc, row) != JSON_OBJECT || fields != 3 ||
-            !bounded_text(name, 1, 100) || strspn(name, " ") == strlen(name) ||
-            !bounded_text(id, 1, 32) || strspn(id, " ") == strlen(id) || !checked_date(dob, &birth_day)) {
+            !protocol_text(name, 1, 100) || strspn(name, " ") == strlen(name) ||
+            !protocol_text(id, 1, 32) || strspn(id, " ") == strlen(id) || !time_birth_date(dob)) {
             invalid(request, "passengers");
             return 0;
         }
@@ -444,13 +413,40 @@ static bool round_trip(const Flight *outbound, const Flight *inbound)
            strcmp(outbound->destination, inbound->origin) == 0 && inbound->depart >= outbound->arrive;
 }
 
-static void booking_legs_json(Buffer *out, const Booking *booking)
+static void ticket_legs_json(Buffer *out, const Ticket *ticket)
 {
     buffer_add(out, "[");
-    for (int i = 0; i < booking->legs; ++i) {
+    for (int i = 0; i < ticket->legs; ++i) {
         if (i) buffer_add(out, ",");
-        flight_json(out, &booking->flights[i], false, i == 0 ? "OUTBOUND" : "RETURN");
+        flight_json(out, &ticket->flights[i], false, i == 0 ? "OUTBOUND" : "RETURN");
     }
+    buffer_add(out, "]");
+}
+
+static void ticket_lines(Buffer *out, const Ticket *ticket, const Json *people, int array)
+{
+    char line[256];
+    buffer_add(out, "[\"FLIGHT TICKET\",");
+    snprintf(line, sizeof(line), "Ticket code: %s | %s", ticket->code, ticket->seat_class);
+    buffer_string(out, line);
+    for (int row = json_first(people, array); row != JSON_NONE; row = json_next(people, row)) {
+        snprintf(line, sizeof(line), "Passenger: %s", json_text_field(people, row, "fullName"));
+        buffer_add(out, ",");
+        buffer_string(out, line);
+    }
+    for (int i = 0; i < ticket->legs; ++i) {
+        const Flight *leg = &ticket->flights[i];
+        char depart[TIMESTAMP_SIZE], arrive[TIMESTAMP_SIZE];
+        time_format(leg->depart, depart);
+        time_format(leg->arrive, arrive);
+        snprintf(line, sizeof(line), "%s %s %s-%s | %s to %s", leg->airline, leg->number,
+                 leg->origin, leg->destination, depart, arrive);
+        buffer_add(out, ",");
+        buffer_string(out, line);
+    }
+    snprintf(line, sizeof(line), "Total paid: %lld VND", ticket->paid);
+    buffer_add(out, ",");
+    buffer_string(out, line);
     buffer_add(out, "]");
 }
 
@@ -458,191 +454,179 @@ static void book(Request *request)
 {
     const char *outbound = text_field(request, "outboundFlightId", ID_SIZE - 1, false);
     if (!outbound) return;
-    const char *inbound = text_field(request, "returnFlightId", ID_SIZE - 1, true);
-    if (request->reply->message) return;
+    if (json_get(request->doc, request->data, "returnFlightId") != JSON_NONE) {
+        fail(request, "E_VALIDATION", "Each ticket is for one flight. Book a separate ticket for another flight.");
+        request->reply->field = "returnFlightId";
+        return;
+    }
     const char *class_name = seat_class(request, false);
     if (!class_name) return;
     Buffer passenger_data = {0};
-    Booking booking = {.user = request->session->user, .legs = inbound ? 2 : 1};
-    booking.pax = passengers(request, &passenger_data);
+    Ticket ticket = {.user = request->session->user, .legs = 1};
+    snprintf(ticket.seat_class, sizeof(ticket.seat_class), "%s", class_name);
+    ticket.pax = passengers(request, &passenger_data);
     if (passenger_data.failed) {
         fail(request, "E_INTERNAL", "Could not encode the passenger list.");
         goto done;
     }
-    if (!booking.pax || !available_flight(request, outbound, class_name, booking.pax, &booking.flights[0]))
-        goto done;
-    if (inbound) {
-        if (strcmp(outbound, inbound) == 0) { invalid(request, "returnFlightId"); goto done; }
-        if (!available_flight(request, inbound, class_name, booking.pax, &booking.flights[1])) goto done;
-        if (!round_trip(&booking.flights[0], &booking.flights[1])) {
-            invalid(request, "returnFlightId"); goto done;
-        }
-    }
-    for (int i = 0; i < booking.legs; ++i) booking.paid += (long long)booking.flights[i].price * booking.pax;
-    long long before = balance(request, booking.user);
-    if (before < booking.paid) { insufficient(request, booking.paid, before); goto done; }
+    if (!ticket.pax) goto done;
+    Flight *flight = &ticket.flights[0];
+    if (!available_flight(request, outbound, "OUTBOUND", class_name, ticket.pax, flight)) goto done;
+    ticket.paid = (long long)flight->price * ticket.pax;
+    long long before = balance(request, ticket.user);
+    if (before < ticket.paid) { insufficient(request, ticket.paid, before); goto done; }
 
-    memcpy(booking.code, "BK-", 3);
-    memcpy(booking.ticket, "ET-", 3);
-    if (!random_hex(booking.code + 3, 8) || !random_hex(booking.ticket + 3, 12)) {
+    memcpy(ticket.code, "T-", 2);
+    if (!random_hex(ticket.code + 2, 8)) {
         fail(request, "E_INTERNAL", "Could not issue a ticket.");
         goto done;
     }
     Store *store = request->store;
-    if (!store_write(store, "INSERT INTO bookings VALUES(?,?,?,?,?,?,'TICKETED',?)", "stssist",
-                     booking.code, booking.user, class_name, passenger_data.text, booking.pax,
-                     booking.ticket, booking.paid)) goto done;
-    adjust_balance(request, booking.user, -booking.paid);
-    for (int i = 0; i < booking.legs; ++i) {
-        Flight *flight = &booking.flights[i];
-        adjust_seats(request, flight, -booking.pax);
-        store_write(store, "INSERT INTO legs VALUES(?,?,?,?)", "sist", booking.code, i, flight->id, flight->depart);
-    }
-    store_write(store, "INSERT INTO mail_jobs(booking,recipient,ticket) SELECT ?,email,? FROM users WHERE id=?",
-                "sst", booking.code, booking.ticket, booking.user);
+    if (!store_write(store, "INSERT INTO tickets VALUES(?,?,?,?,?,'TICKETED',?)", "stssit",
+                     ticket.code, ticket.user, class_name, passenger_data.text, ticket.pax,
+                     ticket.paid)) goto done;
+    adjust_balance(request, ticket.user, -ticket.paid);
+    adjust_seats(request, flight, -ticket.pax);
+    store_write(store, "INSERT INTO legs VALUES(?,0,?,?)", "sst", ticket.code, flight->id, flight->depart);
+    store_write(store, "INSERT INTO mail_jobs(ticket_code,recipient) SELECT ?,email FROM users WHERE id=?",
+                "st", ticket.code, ticket.user);
     Buffer *out = &request->reply->data;
     buffer_add(out, "{");
-    key_string(out, "bookingCode", booking.code);
-    buffer_format(out, ",\"status\":\"TICKETED\",\"paid\":%lld,\"balanceAfter\":%lld,",
-                  booking.paid, before - booking.paid);
-    key_string(out, "eTicketCode", booking.ticket);
+    buffer_string_member(out, "ticketCode", ticket.code);
+    buffer_format(out, ",\"status\":\"TICKETED\",\"paid\":%lld,\"balanceAfter\":%lld",
+                  ticket.paid, before - ticket.paid);
     buffer_add(out, ",\"legs\":");
-    booking_legs_json(out, &booking);
+    ticket_legs_json(out, &ticket);
+    buffer_add(out, ",\"lines\":");
+    ticket_lines(out, &ticket, request->doc, json_get(request->doc, request->data, "passengers"));
     buffer_add(out, "}");
 
 done:
     buffer_free(&passenger_data);
 }
 
-static bool load_booking(Request *request, const char *code, long long owner, Booking *booking, Buffer *passenger_data)
+static bool load_ticket(Request *request, const char *code, long long owner, Ticket *ticket, Buffer *passenger_data)
 {
     Store *store = request->store;
-    Statement *row = store_query(store, "SELECT user,class,passengers,pax,ticket,status,paid FROM bookings "
+    Statement *row = store_query(store, "SELECT user,class,passengers,pax,status,paid FROM tickets "
                                        "WHERE code=? AND user=?", "st", code, owner);
     bool found = store_row(store, row);
     if (found) {
-        *booking = (Booking){.user = store_int(row, 0), .pax = (int)store_int(row, 3), .paid = store_int(row, 6)};
-        snprintf(booking->code, sizeof(booking->code), "%s", code);
-        snprintf(booking->seat_class, sizeof(booking->seat_class), "%s", store_text(row, 1));
-        snprintf(booking->ticket, sizeof(booking->ticket), "%s", store_text(row, 4));
-        snprintf(booking->status, sizeof(booking->status), "%s", store_text(row, 5));
+        *ticket = (Ticket){.user = store_int(row, 0), .pax = (int)store_int(row, 3), .paid = store_int(row, 5)};
+        snprintf(ticket->code, sizeof(ticket->code), "%s", code);
+        snprintf(ticket->seat_class, sizeof(ticket->seat_class), "%s", store_text(row, 1));
+        snprintf(ticket->status, sizeof(ticket->status), "%s", store_text(row, 4));
         if (passenger_data) buffer_add(passenger_data, store_text(row, 2));
     }
     store_end(store, row);
     if (!found) return false;
     row = store_query(store, "SELECT " FLIGHT_COLUMNS ",l.accepted_depart FROM " FLIGHT_JOIN
-                            "JOIN legs l ON l.flight=f.id WHERE l.booking=? AND i.class=? ORDER BY l.kind",
-                      "ss", code, booking->seat_class);
+                            "JOIN legs l ON l.flight=f.id WHERE l.ticket_code=? AND i.class=? ORDER BY l.kind",
+                      "ss", code, ticket->seat_class);
     while (store_row(store, row)) {
-        int leg = booking->legs++;
+        int leg = ticket->legs++;
         if (leg >= 2) break;
-        booking->flights[leg] = flight_row(row, booking->seat_class, request->now);
-        booking->accepted_depart[leg] = store_int(row, 10);
+        ticket->flights[leg] = flight_row(row, ticket->seat_class, request->now);
+        ticket->accepted_depart[leg] = store_int(row, 10);
     }
     store_end(store, row);
-    if (booking->legs >= 1 && booking->legs <= 2) return true;
-    fail(request, "E_INTERNAL", "Booking itinerary could not be loaded.");
+    if (ticket->legs >= 1 && ticket->legs <= 2) return true;
+    fail(request, "E_INTERNAL", "Could not load the flights on this ticket.");
     return false;
 }
 
-static bool own_booking(Request *request, Booking *booking, Buffer *passenger_data)
+static bool own_ticket(Request *request, Ticket *ticket, Buffer *passenger_data)
 {
-    const char *code = text_field(request, "bookingCode", ID_SIZE - 1, false);
+    const char *code = text_field(request, "ticketCode", ID_SIZE - 1, false);
     if (!code) return false;
-    if (load_booking(request, code, request->session->user, booking, passenger_data)) return true;
+    if (load_ticket(request, code, request->session->user, ticket, passenger_data)) return true;
     if (!request->reply->message) missing(request);
     return false;
 }
 
-static void list_bookings(Request *request)
+static void list_tickets(Request *request)
 {
     const char *status = text_field(request, "status", 19, true);
     if (request->reply->message) return;
-    if (status && strcmp(status, booking_states[0]) && strcmp(status, booking_states[1]) &&
-        strcmp(status, booking_states[2])) { invalid(request, "status"); return; }
+    if (status && strcmp(status, ticket_states[0]) && strcmp(status, ticket_states[1]) &&
+        strcmp(status, ticket_states[2])) { invalid(request, "status"); return; }
     Store *store = request->store;
-    Statement *row = store_query(store, "SELECT code,status,class,paid,ticket FROM bookings "
+    Statement *row = store_query(store, "SELECT code,status,class,paid FROM tickets "
                                        "WHERE user=? AND (? IS NULL OR status=?) ORDER BY rowid DESC",
                                  "tss", request->session->user, status, status);
     Buffer *out = &request->reply->data;
-    buffer_add(out, "{\"bookings\":[");
+    buffer_add(out, "{\"tickets\":[");
     bool first = true;
     while (store_row(store, row)) {
         buffer_add(out, first ? "{" : ",{");
         first = false;
-        key_string(out, "bookingCode", store_text(row, 0));
-        buffer_add(out, ",");
-        key_string(out, "status", store_text(row, 1));
-        buffer_add(out, ",");
-        key_string(out, "seatClass", store_text(row, 2));
-        buffer_format(out, ",\"totalPaid\":%lld,", store_int(row, 3));
-        key_string(out, "eTicketCode", store_text(row, 4));
+        buffer_string_member(out, "ticketCode", store_text(row, 0));
+        buffer_string_member(out, "status", store_text(row, 1));
+        buffer_string_member(out, "seatClass", store_text(row, 2));
+        buffer_format(out, ",\"totalPaid\":%lld", store_int(row, 3));
         buffer_add(out, "}");
     }
     store_end(store, row);
     buffer_add(out, "]}");
 }
 
-static void get_booking(Request *request)
+static void get_ticket(Request *request)
 {
-    Booking booking;
+    Ticket ticket;
     Buffer passenger_data = {0};
     Buffer *out = &request->reply->data;
-    if (own_booking(request, &booking, &passenger_data) && !passenger_data.failed) {
+    if (own_ticket(request, &ticket, &passenger_data) && !passenger_data.failed) {
         buffer_add(out, "{");
-        key_string(out, "bookingCode", booking.code);
-        buffer_add(out, ",");
-        key_string(out, "status", booking.status);
-        buffer_add(out, ",");
-        key_string(out, "seatClass", booking.seat_class);
+        buffer_string_member(out, "ticketCode", ticket.code);
+        buffer_string_member(out, "status", ticket.status);
+        buffer_string_member(out, "seatClass", ticket.seat_class);
         buffer_add(out, ",\"passengers\":");
         buffer_add(out, passenger_data.text);
         buffer_add(out, ",\"legs\":");
-        booking_legs_json(out, &booking);
-        buffer_format(out, ",\"totalPaid\":%lld,", booking.paid);
-        key_string(out, "eTicketCode", booking.ticket);
+        ticket_legs_json(out, &ticket);
+        buffer_format(out, ",\"totalPaid\":%lld", ticket.paid);
         buffer_add(out, "}");
     }
     if (passenger_data.failed) out->failed = true;
     buffer_free(&passenger_data);
 }
 
-static bool is_ticketed(const Booking *booking) { return strcmp(booking->status, booking_states[0]) == 0; }
+static bool is_ticketed(const Ticket *ticket) { return strcmp(ticket->status, ticket_states[0]) == 0; }
 
-static void refund_booking(Request *request, Booking *booking, const char *status)
+static void refund_ticket(Request *request, Ticket *ticket, const char *status)
 {
     Store *store = request->store;
-    adjust_balance(request, booking->user, booking->paid);
-    for (int i = 0; i < booking->legs; ++i) adjust_seats(request, &booking->flights[i], booking->pax);
-    store_write(store, "UPDATE bookings SET status=? WHERE code=?", "ss", status, booking->code);
-    store_write(store, "UPDATE mail_jobs SET status='CANCELLED' WHERE booking=? AND status IN ('QUEUED','FAILED')",
-                "s", booking->code);
+    adjust_balance(request, ticket->user, ticket->paid);
+    for (int i = 0; i < ticket->legs; ++i) adjust_seats(request, &ticket->flights[i], ticket->pax);
+    store_write(store, "UPDATE tickets SET status=? WHERE code=?", "ss", status, ticket->code);
+    store_write(store, "UPDATE mail_jobs SET status='CANCELLED' WHERE ticket_code=? AND status IN ('QUEUED','FAILED')",
+                "s", ticket->code);
 }
 
-static void cancel_booking(Request *request)
+static void cancel_ticket(Request *request)
 {
-    Booking booking;
-    if (!own_booking(request, &booking, NULL)) return;
+    Ticket ticket;
+    if (!own_ticket(request, &ticket, NULL)) return;
     bool departed = false, within_window = false, disrupted = false;
-    for (int i = 0; i < booking.legs; ++i) {
-        long long departure = booking.flights[i].depart;
+    for (int i = 0; i < ticket.legs; ++i) {
+        long long departure = ticket.flights[i].depart;
         if (departure <= request->now) departed = true;
         if (departure - request->now < CANCELLATION_WINDOW) within_window = true;
-        if (llabs(departure - booking.accepted_depart[i]) >= CANCELLATION_WINDOW) disrupted = true;
+        if (llabs(departure - ticket.accepted_depart[i]) >= CANCELLATION_WINDOW) disrupted = true;
     }
-    if (!is_ticketed(&booking) || departed || (within_window && !disrupted)) {
-        fail(request, "E_CANCEL_NOT_ALLOWED", "This booking cannot be cancelled at its current status or departure time.");
+    if (!is_ticketed(&ticket) || departed || (within_window && !disrupted)) {
+        fail(request, "E_CANCEL_NOT_ALLOWED", "This ticket cannot be cancelled at its current status or departure time.");
         return;
     }
-    refund_booking(request, &booking, booking_states[1]);
+    refund_ticket(request, &ticket, ticket_states[1]);
     Buffer *out = &request->reply->data;
     buffer_add(out, "{");
-    key_string(out, "bookingCode", booking.code);
+    buffer_string_member(out, "ticketCode", ticket.code);
     buffer_format(out, ",\"status\":\"CANCELLED\",\"refundAmount\":%lld,\"balanceAfter\":%lld}",
-                  booking.paid, balance(request, booking.user));
+                  ticket.paid, balance(request, ticket.user));
 }
 
-static void change_booking(Request *request)
+static void change_ticket(Request *request)
 {
     const char *leg_type = text_field(request, "legType", 8, false);
     if (!leg_type) return;
@@ -652,40 +636,40 @@ static void change_booking(Request *request)
     else { invalid(request, "legType"); return; }
     const char *replacement = text_field(request, "newFlightId", ID_SIZE - 1, false);
     if (!replacement) return;
-    Booking booking;
-    if (!own_booking(request, &booking, NULL)) return;
-    if (leg >= booking.legs) { invalid(request, "legType"); return; }
-    if (!is_ticketed(&booking)) {
-        fail(request, "E_VALIDATION", "Only a ticketed booking can be changed.");
+    Ticket ticket;
+    if (!own_ticket(request, &ticket, NULL)) return;
+    if (leg >= ticket.legs) { invalid(request, "legType"); return; }
+    if (!is_ticketed(&ticket)) {
+        fail(request, "E_VALIDATION", "Only an active ticket can be changed.");
         return;
     }
-    for (int i = 0; i < booking.legs; ++i) {
-        if (booking.flights[i].depart <= request->now) {
+    for (int i = 0; i < ticket.legs; ++i) {
+        if (ticket.flights[i].depart <= request->now) {
             fail(request, "E_VALIDATION", "The itinerary has already started.");
             return;
         }
     }
-    Flight new_flight, *old = &booking.flights[leg];
+    Flight new_flight, *old = &ticket.flights[leg];
     if (strcmp(replacement, old->id) == 0) { invalid(request, "newFlightId"); return; }
-    if (!available_flight(request, replacement, booking.seat_class, booking.pax, &new_flight)) return;
+    if (!available_flight(request, replacement, leg_type, ticket.seat_class, ticket.pax, &new_flight)) return;
     if (strcmp(new_flight.origin, old->origin) != 0 || strcmp(new_flight.destination, old->destination) != 0 ||
-        (booking.legs == 2 && !(leg ? round_trip(&booking.flights[0], &new_flight)
-                                   : round_trip(&new_flight, &booking.flights[1])))) {
+        (ticket.legs == 2 && !(leg ? round_trip(&ticket.flights[0], &new_flight)
+                                   : round_trip(&new_flight, &ticket.flights[1])))) {
         invalid(request, "newFlightId");
         return;
     }
-    long long difference = (long long)(new_flight.price - old->price) * booking.pax;
-    long long before = balance(request, booking.user);
+    long long difference = (long long)(new_flight.price - old->price) * ticket.pax;
+    long long before = balance(request, ticket.user);
     if (before < difference) { insufficient(request, difference, before); return; }
-    adjust_balance(request, booking.user, -difference);
-    adjust_seats(request, old, booking.pax);
-    adjust_seats(request, &new_flight, -booking.pax);
-    store_write(request->store, "UPDATE legs SET flight=?,accepted_depart=? WHERE booking=? AND kind=?",
-                "stsi", new_flight.id, new_flight.depart, booking.code, leg);
-    store_write(request->store, "UPDATE bookings SET paid=paid+? WHERE code=?", "ts", difference, booking.code);
+    adjust_balance(request, ticket.user, -difference);
+    adjust_seats(request, old, ticket.pax);
+    adjust_seats(request, &new_flight, -ticket.pax);
+    store_write(request->store, "UPDATE legs SET flight=?,accepted_depart=? WHERE ticket_code=? AND kind=?",
+                "stsi", new_flight.id, new_flight.depart, ticket.code, leg);
+    store_write(request->store, "UPDATE tickets SET paid=paid+? WHERE code=?", "ts", difference, ticket.code);
     Buffer *out = &request->reply->data;
     buffer_add(out, "{");
-    key_string(out, "bookingCode", booking.code);
+    buffer_string_member(out, "ticketCode", ticket.code);
     buffer_add(out, ",\"newFlight\":");
     flight_json(out, &new_flight, false, NULL);
     buffer_format(out, ",\"netAmount\":%lld,\"balanceAfter\":%lld}", difference, before - difference);
@@ -693,10 +677,10 @@ static void change_booking(Request *request)
 
 static void print_ticket(Request *request)
 {
-    Booking booking;
+    Ticket ticket;
     Buffer saved = {0};
-    if (!own_booking(request, &booking, &saved)) goto done;
-    if (!is_ticketed(&booking)) {
+    if (!own_ticket(request, &ticket, &saved)) goto done;
+    if (!is_ticketed(&ticket)) {
         fail(request, "E_VALIDATION", "Only a current ticket can be printed.");
         goto done;
     }
@@ -711,32 +695,9 @@ static void print_ticket(Request *request)
         goto done;
     }
     Buffer *out = &request->reply->data;
-    char line[256];
-    snprintf(line, sizeof(line), "%s.txt", booking.code);
-    buffer_add(out, "{");
-    key_string(out, "filename", line);
-    buffer_add(out, ",\"lines\":[\"FLIGHT E-TICKET\",");
-    snprintf(line, sizeof(line), "Booking %s | Ticket %s | %s", booking.code, booking.ticket, booking.seat_class);
-    buffer_string(out, line);
-    for (int row = json_first(&people, 0); row != JSON_NONE; row = json_next(&people, row)) {
-        snprintf(line, sizeof(line), "Passenger: %s", json_text(&people, json_get(&people, row, "fullName")));
-        buffer_add(out, ",");
-        buffer_string(out, line);
-    }
-    for (int i = 0; i < booking.legs; ++i) {
-        Flight *leg = &booking.flights[i];
-        char depart[TIMESTAMP_SIZE], arrive[TIMESTAMP_SIZE];
-        time_format(leg->depart, depart);
-        time_format(leg->arrive, arrive);
-        snprintf(line, sizeof(line), "%s %s %s-%s | %s to %s", leg->airline, leg->number,
-                 leg->origin, leg->destination, depart, arrive);
-        buffer_add(out, ",");
-        buffer_string(out, line);
-    }
-    snprintf(line, sizeof(line), "Total paid: %lld VND", booking.paid);
-    buffer_add(out, ",");
-    buffer_string(out, line);
-    buffer_add(out, "]}");
+    buffer_add(out, "{\"lines\":");
+    ticket_lines(out, &ticket, &people, 0);
+    buffer_add(out, "}");
     json_free(&people);
 
 done:
@@ -746,27 +707,27 @@ done:
 typedef struct {
     char code[ID_SIZE];
     long long owner;
-} AffectedBooking;
+} AffectedTicket;
 
-static AffectedBooking *affected_bookings(Request *request, const char *flight, size_t *count)
+static AffectedTicket *affected_tickets(Request *request, const char *flight, size_t *count)
 {
     Store *store = request->store;
-    Statement *rows = store_query(store, "SELECT b.code,b.user FROM legs l JOIN bookings b ON b.code=l.booking "
+    Statement *rows = store_query(store, "SELECT b.code,b.user FROM legs l JOIN tickets b ON b.code=l.ticket_code "
         "WHERE l.flight=? AND b.status='TICKETED' ORDER BY b.rowid", "s", flight);
-    AffectedBooking *result = NULL;
+    AffectedTicket *result = NULL;
     size_t capacity = 0;
     *count = 0;
     while (store_row(store, rows)) {
         if (*count == capacity) {
             capacity = capacity ? capacity * 2 : 16;
-            AffectedBooking *next = realloc(result, capacity * sizeof(*next));
+            AffectedTicket *next = realloc(result, capacity * sizeof(*next));
             if (!next) {
-                fail(request, "E_INTERNAL", "Could not load affected bookings.");
+                fail(request, "E_INTERNAL", "Could not load affected tickets.");
                 break;
             }
             result = next;
         }
-        AffectedBooking *entry = &result[(*count)++];
+        AffectedTicket *entry = &result[(*count)++];
         snprintf(entry->code, sizeof(entry->code), "%s", store_text(rows, 0));
         entry->owner = store_int(rows, 1);
     }
@@ -774,7 +735,7 @@ static AffectedBooking *affected_bookings(Request *request, const char *flight, 
     return result;
 }
 
-static void record_notification(Request *request, const AffectedBooking *booking, const Flight *flight,
+static void record_notification(Request *request, const AffectedTicket *ticket, const Flight *flight,
                                 const char *kind, const char *reason, int delay_minutes, bool cancelled)
 {
     Buffer payload = {0};
@@ -783,23 +744,18 @@ static void record_notification(Request *request, const AffectedBooking *booking
     if (reason) snprintf(message, sizeof(message), "Flight %s %s. %s", flight->number, change, reason);
     else snprintf(message, sizeof(message), "Flight %s %s.", flight->number, change);
     buffer_add(&payload, "{");
-    key_string(&payload, "kind", kind);
-    buffer_add(&payload, ",");
-    key_string(&payload, "bookingCode", booking->code);
-    buffer_add(&payload, ",");
-    key_string(&payload, "flightNo", flight->number);
-    buffer_add(&payload, ",");
-    key_string(&payload, "message", message);
+    buffer_string_member(&payload, "kind", kind);
+    buffer_string_member(&payload, "ticketCode", ticket->code);
+    buffer_string_member(&payload, "flightNo", flight->number);
+    buffer_string_member(&payload, "message", message);
     if (!cancelled) {
-        buffer_add(&payload, ",");
-        key_time(&payload, "newDepartAt", flight->depart);
-        buffer_add(&payload, ",");
-        key_time(&payload, "newArriveAt", flight->arrive);
+        time_member(&payload, "newDepartAt", flight->depart);
+        time_member(&payload, "newArriveAt", flight->arrive);
     }
     if (delay_minutes) buffer_format(&payload, ",\"delayMinutes\":%d", delay_minutes);
     buffer_add(&payload, "}");
     if (!payload.failed) store_write(request->store, "INSERT INTO notifications(user,date,payload) VALUES(?,?,?)",
-                                     "tts", booking->owner, request->now, payload.text);
+                                     "tts", ticket->owner, request->now, payload.text);
     else fail(request, "E_INTERNAL", "Could not write the flight notification.");
     buffer_free(&payload);
 }
@@ -860,19 +816,19 @@ static void admin_update(Request *request)
     time_format(flight.arrive, timestamp);
     if (!*timestamp) { invalid(request, "newArriveAt"); return; }
     size_t count;
-    AffectedBooking *affected = affected_bookings(request, flight.id, &count);
+    AffectedTicket *affected = affected_tickets(request, flight.id, &count);
     Store *store = request->store;
     if (request->reply->message || store->failed) goto done;
     if (!store_write(store, "UPDATE flights SET depart=?,arrive=?,status=? WHERE id=?", "ttss",
                      flight.depart, flight.arrive, status, flight.id)) goto done;
     for (size_t i = 0; i < count; ++i) {
         if (cancel) {
-            Booking booking;
-            if (!load_booking(request, affected[i].code, affected[i].owner, &booking, NULL)) {
-                fail(request, "E_INTERNAL", "Could not refund the affected booking.");
+            Ticket ticket;
+            if (!load_ticket(request, affected[i].code, affected[i].owner, &ticket, NULL)) {
+                fail(request, "E_INTERNAL", "Could not refund the affected ticket.");
                 goto done;
             }
-            refund_booking(request, &booking, booking_states[2]);
+            refund_ticket(request, &ticket, ticket_states[2]);
         }
         record_notification(request, &affected[i], &flight, kind, reason, minutes, cancel);
         if (request->reply->message || store->failed) goto done;
@@ -884,7 +840,7 @@ static void admin_update(Request *request)
     Buffer *out = &request->reply->data;
     buffer_add(out, "{\"flight\":");
     flight_json(out, &flight, false, NULL);
-    buffer_format(out, ",\"affectedBookings\":%zu}", count);
+    buffer_format(out, ",\"affectedTickets\":%zu}", count);
 
 done:
     free(affected);
@@ -901,7 +857,7 @@ static void inbox(Request *request)
     while (store_row(store, row)) {
         buffer_add(out, first ? "{" : ",{");
         first = false;
-        key_time(out, "date", store_int(row, 0));
+        time_member(out, "date", store_int(row, 0));
         buffer_add(out, ",");
         buffer_add(out, store_text(row, 1) + 1);
     }
@@ -915,11 +871,10 @@ void notifications_after(Store *store, Session *session, Buffer *frame)
     Statement *row = store_query(store, "SELECT id,date,payload FROM notifications WHERE user=? AND id>? "
                                        "ORDER BY id LIMIT 1", "tt", session->user, session->notification_cursor);
     if (store_row(store, row)) {
-        buffer_add(frame, "{\"type\":\"NOTIFY\",\"id\":null,");
-        key_string(frame, "sessionId", session->token);
-        buffer_add(frame, ",");
-        key_time(frame, "date", store_int(row, 1));
-        buffer_add(frame, ",\"data\":");
+        char date[TIMESTAMP_SIZE];
+        time_format(store_int(row, 1), date);
+        buffer_envelope(frame, "NOTIFY", NULL, session->token, date);
+        buffer_member(frame, "data");
         buffer_add(frame, store_text(row, 2));
         buffer_add(frame, "}");
         if (!frame->failed) session->notification_cursor = store_int(row, 0);
@@ -940,14 +895,14 @@ static const Operation operations[] = {
     {"REGISTER", "username password email", GUEST, true, false, register_user},
     {"LOGIN", "username password", GUEST, false, false, login},
     {"LOGOUT", "", AUTHENTICATED, false, false, logout},
-    {"SEARCH_FLIGHTS", "origin destination departDate passengers seatClass returnDate", PUBLIC, false, false, search},
+    {"SEARCH_FLIGHTS", "origin destination departDate passengers seatClass", PUBLIC, false, false, search},
     {"COMPARE_FLIGHTS", "flightIds seatClass", PUBLIC, false, false, compare},
     {"BOOK_FLIGHT", "outboundFlightId returnFlightId seatClass passengers", CUSTOMER, true, true, book},
-    {"LIST_BOOKINGS", "status", CUSTOMER, false, false, list_bookings},
-    {"GET_BOOKING", "bookingCode", CUSTOMER, false, false, get_booking},
-    {"CANCEL_BOOKING", "bookingCode", CUSTOMER, true, true, cancel_booking},
-    {"CHANGE_BOOKING", "bookingCode legType newFlightId", CUSTOMER, true, true, change_booking},
-    {"PRINT_TICKET", "bookingCode", CUSTOMER, false, false, print_ticket},
+    {"LIST_TICKETS", "status", CUSTOMER, false, false, list_tickets},
+    {"GET_TICKET", "ticketCode", CUSTOMER, false, false, get_ticket},
+    {"CANCEL_TICKET", "ticketCode", CUSTOMER, true, true, cancel_ticket},
+    {"CHANGE_TICKET", "ticketCode legType newFlightId", CUSTOMER, true, true, change_ticket},
+    {"PRINT_TICKET", "ticketCode", CUSTOMER, false, false, print_ticket},
     {"ADMIN_UPDATE_FLIGHT", "flightId action reason delayMinutes newDepartAt newArriveAt", ADMIN, true, true, admin_update},
     {"GET_NOTIFICATIONS", "", CUSTOMER, false, false, inbox}
 };
@@ -1040,7 +995,7 @@ const char *handle_request(Store *store, Session *session, const Json *doc, cons
     for (int field = json_first(doc, data); field != JSON_NONE; field = json_next(doc, field)) {
         const char *key = json_key(doc, field);
         if (!allowed_field(operation->fields, key)) {
-            invalid(&request, bounded_text(key, 1, 64) ? key : "data");
+            invalid(&request, protocol_text(key, 1, 64) ? key : "data");
             return session_id;
         }
     }

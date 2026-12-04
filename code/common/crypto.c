@@ -11,6 +11,29 @@
 
 static const char hex[] = "0123456789abcdef";
 
+bool password_has_text(const char *password)
+{
+    /* UTF-8 encodings of the non-ASCII Unicode White_Space characters. */
+    static const char *const spaces[] = {
+        "\xc2\x85", "\xc2\xa0", "\xe1\x9a\x80",
+        "\xe2\x80\x80", "\xe2\x80\x81", "\xe2\x80\x82", "\xe2\x80\x83",
+        "\xe2\x80\x84", "\xe2\x80\x85", "\xe2\x80\x86", "\xe2\x80\x87",
+        "\xe2\x80\x88", "\xe2\x80\x89", "\xe2\x80\x8a", "\xe2\x80\xa8",
+        "\xe2\x80\xa9", "\xe2\x80\xaf", "\xe2\x81\x9f", "\xe3\x80\x80"
+    };
+    if (!password) return false;
+    for (;;) {
+        password += strspn(password, " \t\r\n\v\f");
+        if (!*password) return false;
+        if ((unsigned char)*password < 128) return true;
+        size_t i = 0;
+        while (i < sizeof(spaces) / sizeof(spaces[0]) &&
+               strncmp(password, spaces[i], strlen(spaces[i])) != 0) ++i;
+        if (i == sizeof(spaces) / sizeof(spaces[0])) return true;
+        password += strlen(spaces[i]);
+    }
+}
+
 static void encode(char *output, const unsigned char *input, size_t bytes)
 {
     for (size_t i = 0; i < bytes; ++i) {

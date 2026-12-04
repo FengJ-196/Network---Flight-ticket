@@ -221,6 +221,16 @@ static void accept_client(Socket socket)
 
 int main(int argc, char **argv)
 {
+    if (argc >= 2 && strcmp(argv[1], "--init-db") == 0) {
+        if (argc != 3) {
+            fprintf(stderr, "Usage: %s --init-db database\n", argv[0]);
+            return 2;
+        }
+        if (!store_open(&database, argv[2])) return 1;
+        store_close(&database);
+        printf("Database initialized: %s\n", argv[2]);
+        return 0;
+    }
     if (argc > 4) {
         fprintf(stderr, "Usage: %s [bind-address [port [database]]]\n", argv[0]);
         return 2;

@@ -231,25 +231,22 @@ async function readJob() {
     chunks.push(chunk);
   }
   const job = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-  if (!address(job?.recipient) || typeof job.booking !== 'string' ||
-      typeof job.ticket !== 'string' || !/^BK-[a-f0-9]{16}$/.test(job.booking) ||
-      !/^ET-[a-f0-9]{24}$/.test(job.ticket)) {
+  if (!address(job?.recipient) || typeof job.ticketCode !== 'string' || !/^T-[a-f0-9]{16}$/.test(job.ticketCode)) {
     throw new Error('Email job has invalid fields.');
   }
   return job;
 }
 
-function message(sender, { recipient, booking, ticket }) {
+function message(sender, { recipient, ticketCode }) {
   return Buffer.from([
     'From: ' + sender,
     'To: ' + recipient,
     'Date: ' + new Date().toUTCString(),
-    'Subject: Your flight e-ticket ' + booking,
+    'Subject: Your flight ticket ' + ticketCode,
     'MIME-Version: 1.0',
     'Content-Type: text/plain; charset=UTF-8',
     '',
-    'Booking code: ' + booking,
-    'E-ticket code: ' + ticket,
+    'Ticket code: ' + ticketCode,
     '',
   ].join('\r\n')).toString('base64url');
 }

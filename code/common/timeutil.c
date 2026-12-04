@@ -37,6 +37,12 @@ bool time_date(const char *text, long long *local_day)
     return text && strlen(text) == 10 && calendar(text, local_day);
 }
 
+bool time_birth_date(const char *text)
+{
+    long long day;
+    return time_date(text, &day) && day <= (time_now() + LOCAL_OFFSET) / DAY_SECONDS;
+}
+
 bool time_timestamp(const char *text, long long *epoch)
 {
     long long day;
