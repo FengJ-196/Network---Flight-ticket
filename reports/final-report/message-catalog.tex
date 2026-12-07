@@ -114,71 +114,123 @@ The server automatically logs requests, replies and notifications to the console
 \labelrow{Lifecycle rules:} Because payment uses the customer's stored VND balance directly during \msg{BOOK_FLIGHT}, there is no unpaid hold state. Delay and reschedule updates keep the ticket in \textbf{TICKETED} and send \msg{NOTIFY}.
 \end{frame}
 
-% Slide 6: How to read a message contract
-\begin{frame}{How to read a message contract}
-\footnotesize\renewcommand{\arraystretch}{1.15}
-\begin{tabularx}{\textwidth}{|p{2.5cm}|Y|}
-\hline
-\labelrow{Request} & One UTF-8 JSON object per line (\msg{\n}) over TCP. Every request includes \msg{type}, \msg{id}, \msg{sessionId} (token or \msg{null}), \msg{date} (timestamp), and \msg{data} (object). \\
-\hline
-\labelrow{Reply} & A valid request gets a matching \msg{_RESP} with the same \msg{id} and \msg{date}. Successful \msg{REGISTER} and \msg{LOGIN} return a new \msg{sessionId}. Success uses \msg{code = OK}. Failure adds \msg{message} and uses \msg{data} for any error details. \\
-\hline
-\labelrow{Push} & Server-initiated \msg{NOTIFY} sets \msg{id} = \msg{null}, includes \msg{sessionId}, \msg{date}, and event payload in \msg{data}, and omits \msg{code}. Clients match replies by \msg{id} and dispatch pushes by \msg{type}; pushes receive no reply. \\
-\hline
-\labelrow{Optional field} & \msg{seatClass?} means the field may be omitted. In a search, omitting it selects Economy. To request Business, include \msg{"seatClass":"BUSINESS"}. \\
-\hline
-\labelrow{Array} & \msg{string[]} means an array of strings, for example \msg{"flightIds":["F1","F2"]}. An empty search result has \msg{"outbound":[]}. \\
-\hline
-\labelrow{Object} & \msg{Passenger[]} is an array of passenger objects. A command with no input fields, such as \msg{LOGOUT}, sends \msg{"data":{}}. \\
-\hline
-\end{tabularx}
-\end{frame}
+% Request, response and push envelopes
+\setbeamercolor{wire example}{fg=black,bg=hustprimary!5}
+\setbeamercolor{wire rule}{fg=black,bg=hustprimary!6}
+\newcommand{\wirefield}[2]{\par\noindent\textcolor{hustprimary}{\msg{#1}}\enspace #2\par\smallskip}
+\newcommand{\wirecard}[2]{%
+  \begin{beamercolorbox}[wd=\linewidth,sep=5pt]{wire rule}
+    \labelrow{#1}\enspace #2
+  \end{beamercolorbox}\par\vspace{4pt}}
 
-% Slide 7: Message example: LOGIN
-\begin{frame}[fragile]{Message example: \small\msg{LOGIN}}
+\begin{frame}[fragile]{REQUEST --- the client speaks}
+\small Every request carries exactly five fields. Send one UTF-8 JSON object per line over TCP.
+\par\vspace{6pt}
+\begin{columns}[T,onlytextwidth]
+\begin{column}{0.39\textwidth}
 \footnotesize
-\begin{tabular}{|p{0.343\textwidth}|p{0.593\textwidth}|}
-\hline
-\labelrow{Client $\rightarrow$ Server (Request)} & \labelrow{Server $\rightarrow$ Client (Success / Failure)} \\
-\hline
-\begin{minipage}[t]{\linewidth}\footnotesize
+\wirefield{type}{Command name, such as \msg{SEARCH_FLIGHTS}, \msg{LOGIN} or \msg{LOGOUT}.}
+\wirefield{id}{A string the client chooses to identify this request.}
+\wirefield{sessionId}{The session token, or \msg{null} for a guest.}
+\wirefield{date}{The client's timestamp with a UTC offset or \msg{Z}.}
+\wirefield{data}{The command's input object. It can be \msg{{}}.}
+\end{column}
+\begin{column}{0.58\textwidth}
+\begin{beamercolorbox}[wd=\linewidth,sep=5pt]{wire example}
+\footnotesize
 \begin{verbatim}
 {
-  "type": "LOGIN",
-  "id": "req-001",
+  "type": "SEARCH_FLIGHTS",
+  "id": "42",
   "sessionId": null,
-  "date":
-  "2026-11-25T14:30:00+07:00",
+  "date": "2026-12-07T10:00:00+07:00",
   "data": {
-    "username": "hieu",
-    "password": "secret"
+    "origin": "SFO", "destination": "JFK",
+    "departDate": "2027-01-15", "passengers": 1
   }
 }
 \end{verbatim}
-\vspace{2pt}
-\raggedright On the wire the password is plain text. The log masks its value.
-\end{minipage}
-&
-\begin{minipage}[t]{\linewidth}\footnotesize
+\end{beamercolorbox}
+\par\smallskip\footnotesize \labelrow{Optional cabin}\enspace Omit \msg{seatClass} for Economy. Include \msg{"seatClass":"BUSINESS"} for Business.
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{RESPONSE (\_RESP) --- the server answers}
+\small The reply echoes the request's ID and timestamp. Its code tells the client how to read the result.
+\par\vspace{6pt}
+\begin{columns}[T,onlytextwidth]
+\begin{column}{0.39\textwidth}
+\footnotesize
+\wirefield{type}{The command name followed by \msg{_RESP}.}
+\wirefield{id}{Matches the request's ID.}
+\wirefield{sessionId}{The session token, or \msg{null} for this guest search.}
+\wirefield{date}{Matches the request's timestamp, including its offset.}
+\wirefield{code}{\msg{"OK"} on success, or an error code.}
+\wirefield{message}{An explanation on failure.}
+\wirefield{data}{The result object or available error details.}
+\end{column}
+\begin{column}{0.58\textwidth}
+\begin{beamercolorbox}[wd=\linewidth,sep=5pt]{wire example}
+\footnotesize
 \begin{verbatim}
 {
-  "type": "LOGIN_RESP", "id": "req-001",
-  "code": "OK", "sessionId":
- "0123456789abcdef0123456789abcdef0123456789abcdef",
-  "date": "2026-11-25T14:30:00+07:00",
-  "data": {"userId": "u-101", "username": "hieu",
-           "role": "USER", "balance": 5000000}
-}
-{
-  "type": "LOGIN_RESP", "id": "req-001",
-  "sessionId": null, "code": "E_BAD_CREDENTIALS",
-  "date": "2026-11-25T14:30:00+07:00",
-  "message": "Bad credentials.", "data": {}
+  "type": "SEARCH_FLIGHTS_RESP",
+  "id": "42",
+  "sessionId": null,
+  "date": "2026-12-07T10:00:00+07:00",
+  "code": "OK",
+  "data": {"outbound": []}
 }
 \end{verbatim}
-\end{minipage} \\
-\hline
-\end{tabular}
+\end{beamercolorbox}
+\par\smallskip\footnotesize \labelrow{Empty result}\enspace The search succeeded. The demo timetable has no SFO--JFK flights.\\[3pt]
+\labelrow{Failure}\enspace An error reply adds \msg{message}. For an invalid passenger count, \msg{data} is \msg{{"field":"passengers"}}.
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{PUSH (NOTIFY) --- the server initiates}
+\small A push arrives without a request. Its ID is null, it has no code, and the client sends no reply.
+\par\vspace{6pt}
+\begin{columns}[T,onlytextwidth]
+\begin{column}{0.35\textwidth}
+\footnotesize
+\wirefield{type}{Always \msg{"NOTIFY"}.}
+\wirefield{id}{Always \msg{null}.}
+\wirefield{sessionId}{The signed-in customer session receiving the event.}
+\wirefield{date}{The server timestamp for the event.}
+\wirefield{data}{The event kind, affected ticket and flight, message and any timing changes.}
+\wirefield{code}{Omitted on every push.}
+\end{column}
+\begin{column}{0.62\textwidth}
+\begin{beamercolorbox}[wd=\linewidth,sep=5pt]{wire example}
+\footnotesize
+\begin{verbatim}
+{"type": "NOTIFY", "id": null, "sessionId":
+ "111111111111111111111111111111111111111111111111",
+  "date": "2026-12-07T10:05:00+07:00",
+  "data": {
+    "kind": "DELAY", "flightNo": "DM104",
+    "ticketCode": "T-0123456789abcdef",
+    "message": "Flight DM104 was delayed.",
+    "newDepartAt": "2027-01-15T08:30:00+07:00",
+    "newArriveAt": "2027-01-15T10:40:00+07:00",
+    "delayMinutes": 30
+  }}
+\end{verbatim}
+\end{beamercolorbox}
+\par\smallskip\footnotesize \labelrow{On receipt}\enspace Dispatch by \msg{type}. A push needs no acknowledgement.
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Three rules that tie it together}
+\small
+\wirecard{1.\ Correlation}{Match a reply to its request by \msg{id}. The reply also echoes the original \msg{date}. A push has \msg{id = null}. Handle it by \msg{type} without sending a reply.}
+\wirecard{2.\ Session lifecycle}{A new connection starts with \msg{sessionId = null}. Successful \msg{REGISTER} or \msg{LOGIN} returns a token for that connection. Every request carries a \msg{data} object, even \msg{LOGOUT}, which sends \msg{"data":{}}.}
+\wirecard{3.\ Success and failure}{A successful reply has \msg{"code":"OK"}. A failure carries an error code, a \msg{message}, and any details in \msg{data}. A push omits \msg{code}.}
+\par\smallskip\footnotesize \labelrow{Search notation}\enspace \msg{seatClass?} is optional. Omit it for Economy or send \msg{"BUSINESS"} for Business. An empty result is \msg{{"outbound":[]}}.
 \end{frame}
 
 % Shared data types
