@@ -11,20 +11,20 @@ On Windows, open PowerShell in the repository root (the directory containing `co
 ```powershell
 cmake -S code -B code/build/shared-demo -G 'MinGW Makefiles' -DCMAKE_BUILD_TYPE=Release
 cmake --build code/build/shared-demo --parallel
-New-Item -ItemType Directory -Force .\code\runtime\shared-demo | Out-Null
-Set-Location .\code\runtime\shared-demo
-..\..\build\shared-demo\flight_server.exe 127.0.0.1 9010 flight.db
+New-Item -ItemType Directory -Force .\code\runtime | Out-Null
+cd .\code\runtime
+..\build\shared-demo\flight_server.exe 127.0.0.1 9000 flight.db
 ```
 
 **Terminal 2 — start the client from the repository root**
 
 ```powershell
-.\code\build\shared-demo\flight_client.exe 127.0.0.1 9010
+.\code\build\shared-demo\flight_client.exe 127.0.0.1 9000
 ```
 
-Use the same server working directory and database filename on every restart. To repeat a clean demo, use a new database filename. A fresh database includes the [customer and admin demo logins](../README.md#demo-accounts) and starts with zero tickets.
+Use this runtime directory and database filename on every restart. For a clean demo, follow the [database reset instructions](../README.md#initialize-or-reset-the-demo-database). A fresh database includes the [customer and admin demo logins](../README.md#demo-accounts) and starts with zero tickets.
 
-To initialize a database before opening the socket server, run `..\..\build\shared-demo\flight_server.exe --init-db flight.db` from the runtime directory. This runs the same migrations as normal startup.
+To initialize a database before opening the socket server, create `code/runtime` as shown above, then run `.\code\build\shared-demo\flight_server.exe --init-db .\code\runtime\flight.db` from the project root. This runs the same migrations as normal startup.
 
 ## What gets initialized
 
@@ -57,7 +57,7 @@ Together these yield **14,552 flights** and **15,016 cabin inventory rows** on a
 From the repository root, you can also inspect a local installation with Python 3 and a read-only query:
 
 ```powershell
-python -c "import sqlite3; db=sqlite3.connect('file:code/runtime/shared-demo/flight.db?mode=ro', uri=True); print(db.execute('SELECT version,name FROM schema_migrations ORDER BY version').fetchall()); print(db.execute('SELECT (SELECT count(*) FROM flights),(SELECT count(*) FROM inventory)').fetchone())"
+python -c "import sqlite3; db=sqlite3.connect('file:code/runtime/flight.db?mode=ro', uri=True); print(db.execute('SELECT version,name FROM schema_migrations ORDER BY version').fetchall()); print(db.execute('SELECT (SELECT count(*) FROM flights),(SELECT count(*) FROM inventory)').fetchone())"
 ```
 
 To run the automated clean-install, upgrade and booking checks, use these commands from the repository root. The tests create their own temporary databases.

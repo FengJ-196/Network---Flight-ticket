@@ -2,14 +2,14 @@
 
 ## Start the server and client on Windows
 
-Open two PowerShell terminals in the repository root (the folder containing `code`). If the executables are missing, follow [Build on Windows](#build-on-windows) first.
+Open two PowerShell terminals in the repository root (the folder containing `code`). After pulling code changes or when the executables are missing, follow [Build on Windows](#build-on-windows) first.
 
 **Terminal 1 — server**
 
 ```powershell
 New-Item -ItemType Directory -Force .\code\runtime | Out-Null
-Set-Location .\code\runtime
-..\build\make\flight_server.exe 127.0.0.1 9000 flight.db
+cd .\code\runtime
+..\build\shared-demo\flight_server.exe 127.0.0.1 9000 flight.db
 ```
 
 Keep this terminal open. When it prints `Flight server listening on 127.0.0.1:9000`, start the client.
@@ -17,8 +17,7 @@ Keep this terminal open. When it prints `Flight server listening on 127.0.0.1:90
 **Terminal 2 — client**
 
 ```powershell
-Set-Location .\code\runtime
-..\build\make\flight_client.exe 127.0.0.1 9000
+.\code\build\shared-demo\flight_client.exe 127.0.0.1 9000
 ```
 
 Choose an action from the numbered menu. Enter `0` at the main menu to exit the client. Press Ctrl+C in Terminal 1 to stop the server. The commands above put the database and server log in `code/runtime/`.
@@ -98,30 +97,30 @@ For each new account, the server generates a random 16-byte salt and derives a 3
 Run both commands from the repository root with CMake, MinGW-w64 GCC, and `mingw32-make` on `PATH`.
 
 ```powershell
-cmake -S code -B code/build/make -G 'MinGW Makefiles' -DCMAKE_BUILD_TYPE=Release
-cmake --build code/build/make --parallel
+cmake -S code -B code/build/shared-demo -G 'MinGW Makefiles' -DCMAKE_BUILD_TYPE=Release
+cmake --build code/build/shared-demo --parallel
 ```
 
 The executables use Windows Winsock, BCrypt, and `winsqlite3.dll` on Windows 10 or later. For a POSIX build, install a C compiler, CMake, and the SQLite and OpenSSL development libraries, then run `cmake -S code -B code/build/posix` and `cmake --build code/build/posix`.
 
 ## Initialize or reset the demo database
 
-Open PowerShell in the **repository root** (the folder containing `code`). These commands target the port 9001 demo database in `code/runtime/demo`. If you started the server with another database, use that file's path.
+Open PowerShell in the **repository root** (the folder containing `code`). These commands target the standard demo database in `code/runtime`. If you started the server with another database, use that file's path.
 
 **Initialize or upgrade** a database and keep its existing users, tickets and balances. Stop the demo server first, then run:
 
 ```powershell
-New-Item -ItemType Directory -Force .\code\runtime\demo | Out-Null
-.\code\build\shared-demo\flight_server.exe --init-db .\code\runtime\demo\flight.db
+New-Item -ItemType Directory -Force .\code\runtime | Out-Null
+.\code\build\shared-demo\flight_server.exe --init-db .\code\runtime\flight.db
 ```
 
 **Clean and initialize from scratch.** This deletes the selected demo database, including ticket purchases and registered accounts, then recreates the seeded flights, full inventory, `testuser` and `demo_admin`. Exit the client and stop the server with Ctrl+C before running it. If building on a fresh checkout, use the build commands at the top of the database walkthrough.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-New-Item -ItemType Directory -Force .\code\runtime\demo | Out-Null
+New-Item -ItemType Directory -Force .\code\runtime | Out-Null
 $server = (Resolve-Path -LiteralPath '.\code\build\shared-demo\flight_server.exe').Path
-$db = Join-Path (Resolve-Path -LiteralPath '.\code\runtime\demo').Path 'flight.db'
+$db = Join-Path (Resolve-Path -LiteralPath '.\code\runtime').Path 'flight.db'
 foreach ($file in @($db, "${db}-wal", "${db}-shm", "${db}-journal")) {
     if (Test-Path -LiteralPath $file -PathType Leaf) { Remove-Item -LiteralPath $file }
 }
@@ -132,13 +131,13 @@ To run the newly initialized database, open two terminals at the repository root
 
 ```powershell
 # Terminal 1
-Set-Location .\code\runtime\demo
-..\..\build\shared-demo\flight_server.exe 127.0.0.1 9001 flight.db
+cd .\code\runtime
+..\build\shared-demo\flight_server.exe 127.0.0.1 9000 flight.db
 ```
 
 ```powershell
 # Terminal 2
-.\code\build\shared-demo\flight_client.exe 127.0.0.1 9001
+.\code\build\shared-demo\flight_client.exe 127.0.0.1 9000
 ```
 
 ## Seeded flights to test
@@ -174,7 +173,7 @@ Press Enter for Economy.
 Your input:
 ```
 
-Ticket status, flight updates, and confirmation prompts also accept numbered choices. At a confirmation, choose `1` for Yes or press Enter for No.
+**My tickets** immediately lists all your tickets with their status: `TICKETED` (active), `CANCELLED` (cancelled by the customer), or `FLIGHT_CANCELLED` (flight cancelled by the airline). Flight updates and confirmation prompts accept numbered choices. At a confirmation, choose `1` for Yes or press Enter for No.
 
 Press **Esc** to edit the previous field. At the first field, Esc returns to the menu. Search lists the passenger airports by number and also accepts three-letter codes. The latest successful search on this connection supplies flight choices for purchase, itinerary changes, and admin updates. Each new booking covers one flight.
 
@@ -187,7 +186,7 @@ New purchases and the most recent **My tickets** result supply numbered ticket c
 
 To demonstrate insufficient funds on a fresh account, book the morning Hanoi to Ho Chi Minh City flight above for four Economy travelers with distinct identity numbers. The total is 6,600,000 VND, a shortfall of 1,600,000 VND. To demonstrate an unavailable cabin, request Business on the afternoon outbound. To demonstrate limited seats, request five Business seats on the morning outbound (four initially available). A failed purchase leaves the balance and seats intact.
 
-The terminal client places server responses and live notifications between `------------------` lines to separate them from your input. The server terminal displays requests, responses and outgoing notifications in dashed blocks with indented JSON. The header shows the actual endpoints of the accepted TCP socket. For example, `<client> 127.0.0.1:53142 -> <server> 127.0.0.1:9001 RX` identifies a request from client port 53142 to server port 9001. Replies and outgoing notifications show the reverse direction. The operating system normally chooses the client port when it connects. The JSON `id` pairs a request with its reply.
+The terminal client places server responses and live notifications between `------------------` lines to separate them from your input. The server terminal displays requests, responses and outgoing notifications in dashed blocks with indented JSON. The header shows the actual endpoints of the accepted TCP socket. For example, `<client> 127.0.0.1:53142 -> <server> 127.0.0.1:9000 RX` identifies a request from client port 53142 to server port 9000. Replies and outgoing notifications show the reverse direction. The operating system normally chooses the client port when it connects. The JSON `id` pairs a request with its reply.
 
 Each parsed request, including login and registration, shows the received JSON envelope and its `data` fields. The server writes the same content on one line per event in `flight.log`. Passwords and non-null session IDs appear as `<redacted>` in both outputs. Malformed or incomplete frames have metadata only. The byte count describes the original frame before formatting. Existing log entries keep their original format.
 
@@ -207,11 +206,11 @@ node .\code\server\gmail.mjs authorize 'C:\path\to\client_secret.json' --open
 ```
 
 3. Choose the intended sending Gmail account in the browser. On Google's consent screen, select the permission to **send email on your behalf**, then continue. The helper saves the authorization in your user profile. PowerShell prints the link if you need to open it manually.
-4. Start the rebuilt C server from the directory containing your demo database. For `code/runtime/local-demo/` on Windows, run the following commands from the repository root.
+4. Start the rebuilt C server from the directory containing your demo database. For `code/runtime/` on Windows, run the following commands from the repository root.
 
 ```powershell
-Set-Location .\code\runtime\local-demo
-..\..\build\make\flight_server.exe 127.0.0.1 9000 flight.db
+cd .\code\runtime
+..\build\shared-demo\flight_server.exe 127.0.0.1 9000 flight.db
 ```
 
 The worker refreshes its access token as needed and picks up pending jobs once the initial authorization is saved. Expired or rejected authorization pauses delivery and leaves the current job queued. To renew authorization, run `node .\code\server\gmail.mjs authorize --open` from the repository root and restart the server. Other delivery failures are retried up to five total attempts.
