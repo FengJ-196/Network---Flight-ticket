@@ -262,7 +262,7 @@ The reply carries these flights in \msg{data.outbound}. Each has 32 Economy seat
 \hline
 \labelrow{Role / Auth} & Customer (\msg{sessionId} required) \\
 \hline
-\labelrow{Request} & \msg{outboundFlightId}, \msg{seatClass} (strings), and \msg{passengers} (\msg{Passenger[]}, 1--9 items). Select flight IDs from the search results. The last passenger field submits the purchase. \\
+\labelrow{Request} & \msg{outboundFlightId}, \msg{seatClass} (strings), and \msg{passengers} (\msg{Passenger[]}, 1--9 items). Select flight IDs from the search results. The last passenger field submits the purchase. Sending \msg{returnFlightId} returns \msg{E_VALIDATION}. \\
 \hline
 \labelrow{Reply} & \msg{BOOK_FLIGHT_RESP} contains \msg{ticketCode}, \msg{status = TICKETED}, \msg{paid}, \msg{balanceAfter}, printable \msg{lines}, and one outbound flight in \msg{legs}. \\
 \hline
@@ -362,7 +362,7 @@ All three can return \msg{E_VALIDATION}, \msg{E_NOT_AUTHENTICATED}, \msg{E_FORBI
 \footnotesize\renewcommand{\arraystretch}{1.15}
 \begin{tabularx}{\textwidth}{|p{2.65cm}|Y|}
 \hline
-\labelrow{Dates and money} & Dates are \msg{YYYY-MM-DD} strings. Server timestamps use \msg{+07:00}. Money is integer VND. A flight's \msg{price} is the fare per passenger for that flight and seat class. \\
+\labelrow{Dates and money} & Dates are \msg{YYYY-MM-DD} strings. Replies echo the valid request timestamp, including its offset. Server-generated times use \msg{+07:00}. Fares are integer VND per passenger. \\
 \hline
 \labelrow{Seat and booking} & \msg{seatClass} is \msg{ECONOMY}, \msg{PREMIUM_ECONOMY}, or \msg{BUSINESS}. \msg{TicketStatus} is \msg{TICKETED}, \msg{CANCELLED}, or \msg{FLIGHT_CANCELLED}. \\
 \hline
@@ -372,7 +372,7 @@ All three can return \msg{E_VALIDATION}, \msg{E_NOT_AUTHENTICATED}, \msg{E_FORBI
 \hline
 \labelrow{Flight} & All \msg{ComparisonRow} fields plus strings \msg{flightNo}, \msg{origin}, \msg{destination}, \msg{seatClass}, \msg{status}, and integer \msg{seatsLeft}. \\
 \hline
-\labelrow{TicketLeg} & A \msg{Flight} object with an extra \msg{legType} string. New tickets have one \msg{OUTBOUND} leg. \\
+\labelrow{TicketLeg} & A \msg{Flight} object with an extra \msg{legType} string. New purchases accept one \msg{OUTBOUND} leg. A TCP client can change an existing \msg{RETURN} leg on a migrated ticket. \\
 \hline
 \end{tabularx}
 \end{frame}
@@ -401,7 +401,7 @@ Invalid envelope & \msg{E_VALIDATION} with \msg{data.field}. The reply uses \msg
 \begin{frame}[fragile]{Comparing the two departures over TCP}
 
 \small
-Send \msg{COMPARE_FLIGHTS} with both flight IDs in the desired order. The terminal menu exposes search only for flight discovery.
+Send \msg{COMPARE_FLIGHTS} with both flight IDs in the desired order. Use Search flights in the terminal to get the IDs. Send the comparison command through a protocol client.
 \begin{verbatim}
 {"flightIds":["HAN-SGN-AM-2027-01-15","HAN-SGN-PM-2027-01-15"],
  "seatClass":"ECONOMY"}
@@ -426,7 +426,7 @@ The server issues one code, such as \msg{T-0123456789abcdef}.
 \msg{GET_TICKET} accepts that code and returns the owner's ticket details, including passengers and fare.
 \medskip
 
-After a restart, log in against the same database and choose \textbf{My tickets} to recover the code. Choose \textbf{Print ticket} to display the current itinerary.
+After a lost reply, sign in and check \textbf{My tickets}. Booking again creates a new request ID. A TCP client can replay a saved purchase by resending the same command, ID and data on the same account.
 \end{frame}
 
 \begin{frame}[fragile]{Notification payload example}

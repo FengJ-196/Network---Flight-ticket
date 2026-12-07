@@ -7,10 +7,10 @@ Phạm Thanh Phong · 20235987
 ## A request on the wire
 
 - Each request carries type, id, sessionId, date and data.
-- The reply echoes the request ID. A live notification has a null ID.
+- A reply echoes the request ID and timestamp, including its UTC offset. A live notification has a null ID.
 - The traffic log shows both socket endpoints and masks passwords and session tokens.
 
-Presenter note: Match a search request to its reply using the ID. Source: code/server/main.c.
+Presenter note: A request date ending in Z comes back with the same Z. The server uses +07:00 for timestamps it generates, including notification dates. Source: code/server/main.c.
 
 ## UC01  Register an account
 
@@ -42,11 +42,11 @@ Presenter note: A valid search with zero matches returns OK with an empty outbou
 - Both Hanoi departures take 130 minutes. The afternoon fare is 400,000 VND lower.
 - The first ID wins a tie. The terminal offers flight search without a comparison menu.
 
-Presenter note: Use the two IDs from the search response in the JSONL examples. Source: reports/final-report/message-examples.jsonl.
+Presenter note: Show the COMPARE_FLIGHTS request and reply in the wire examples. Use Search flights for the live terminal demo. Source: reports/final-report/message-examples.jsonl.
 
 ## UC05  Enter the passengers
 
-- Choose Book a ticket and select one flight and cabin.
+- Choose Book a ticket for one flight and cabin. The server rejects a returnFlightId on a new purchase.
 - Enter each full name, birth date in YYYY-MM-DD format and a distinct ID.
 - The final passenger field submits the purchase. Esc moves back while entering data.
 
@@ -88,9 +88,9 @@ Presenter note: Compare the refundAmount and balanceAfter fields in the reply. S
 
 - Choose Change ticket and select a replacement on the original route and in the same cabin.
 - Moving one passenger from the afternoon flight to the morning flight costs 400,000 VND.
-- The ticket keeps its code. A cheaper replacement credits the difference.
+- The ticket keeps its code. The terminal changes the outbound leg.
 
-Presenter note: Show the new flight and netAmount in CHANGE_TICKET_RESP. Source: code/server/handlers.c.
+Presenter note: A cheaper flight credits the difference. A protocol client can also change an existing RETURN leg on a migrated ticket. Source: code/server/handlers.c.
 
 ## UC11  Print a ticket
 
@@ -127,7 +127,7 @@ Presenter note: Inspect the customer ticket status and balance after the cancell
 ## Reading errors and recovering a result
 
 - The reply code identifies the failure. Check data.field, seat availability or the fare shortfall.
-- After a lost reply, sign in and check My tickets.
-- Reusing the same request ID and payload can recover a successful mutation.
+- After a lost purchase reply, sign in and check My tickets. Booking again creates a fresh request ID.
+- A protocol client can recover a saved result by repeating the same command, request ID and data on the same account.
 
-Presenter note: The frame parser selects framing errors. Command handlers select authentication, validation and ticket errors. Source: code/server/main.c and code/server/handlers.c.
+Presenter note: The server saves successful purchases, ticket changes, cancellations and admin flight updates. Changing the command or data for a saved ID returns E_VALIDATION. Source: code/server/main.c and code/server/handlers.c.
