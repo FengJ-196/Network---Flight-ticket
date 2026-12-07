@@ -58,19 +58,17 @@
 \centering
 \begin{tikzpicture}[x=1cm,y=1cm]
   \node[archbox, text width=2.8cm] (client) at (0,0) {\textbf{PC B: Clients}\\Customer \& Admin\\Socket TX / RX};
-  \node[archbox, text width=3.2cm] (server) at (5.7,0) {\textbf{PC A: Server}\\C server\\TCP socket handlers};
+  \node[archbox, text width=3.2cm] (server) at (5.7,0) {\textbf{PC A: Server}\\Handles TCP requests\\and logs traffic};
   \node[archbox, text width=2.9cm] (db) at (11.2,0) {\textbf{SQLite}\\Users \& balances\\Flights \& tickets};
-  \node[archbox, text width=3.2cm] (log) at (5.7,-2.25) {\textbf{Message Logger}\\Logs RX \& TX frames\\(\msg{date}, \msg{type}, \msg{code})};
   \node[archbox, text width=2.9cm] (mail) at (11.2,-2.25) {\textbf{Gmail API}\\Sends e-ticket to\\registration address};
 
   \draw[arr,<->] (client) -- node[lbl,above]{TCP socket} node[lbl,below]{JSON lines} (server);
   \draw[arr,<->] (server) -- node[lbl,above]{Read / Write} (db);
-  \draw[arr] (server) -- node[lbl,left=2pt]{Log RX/TX} (log);
   \draw[arr] (server.south east) -- node[lbl,pos=0.5]{Queued ticket} (mail.north west);
 \end{tikzpicture}
 \vspace{4pt}
 \par\raggedright\footnotesize
-\labelrow{Traffic logs.} Console and \msg{flight.log} show both socket addresses and ports. Parsed frames include their payload. Passwords and session tokens appear as \msg{<redacted>}.
+The server automatically logs requests, replies and notifications to the console and \msg{flight.log}. Each entry identifies the socket endpoints. Logged payloads mask passwords and session tokens.
 \end{frame}
 
 % Slide 4: Connection and session state machine
@@ -81,18 +79,19 @@
   \node[statebox, text width=2.3cm] (anon) at (2.0,0) {\textbf{Anonymous}\\(\msg{sessionId}: null)};
   \node[statebox, text width=3.5cm] (cust) at (7.8,1.1) {\textbf{Authenticated USER}\\(Book, manage, inbox)};
   \node[statebox, text width=3.5cm] (admin) at (7.8,-1.1) {\textbf{Authenticated ADMIN}\\(\msg{ADMIN_UPDATE_FLIGHT})};
-  \node[statebox, text width=2.0cm] (closed) at (12.4,0) {\textbf{Closed}\\(Socket EOF)};
+  \node[statebox, text width=2.0cm] (closed) at (12.4,0) {\textbf{Closed}\\(session ends)};
 
   \draw[arr] (start) -- node[lbl,above]{TCP} (anon);
-  \draw[arr] (anon.north east) -- node[lbl,above,yshift=2pt]{\msg{REGISTER} / \msg{LOGIN}} (cust.west);
-  \draw[arr] (anon.south east) -- node[lbl,below,yshift=-2pt]{\msg{LOGIN} [ADMIN]} (admin.west);
-  \draw[arr] (cust.east) -- node[lbl,above right,xshift=-2pt]{\msg{LOGOUT}} (closed.north west);
-  \draw[arr] (admin.east) -- node[lbl,below right,xshift=-2pt]{\msg{LOGOUT}} (closed.south west);
-  \draw[arr] (anon.south) to[out=-36,in=-144] node[lbl,below]{TCP disconnect} (closed.south);
+  \draw[arr] (anon.north east) -- node[lbl,above,yshift=2pt]{\msg{REGISTER} or\\customer \msg{LOGIN}} (cust.west);
+  \draw[arr] (anon.south east) -- node[lbl,below,yshift=-2pt]{admin \msg{LOGIN}} (admin.west);
+  \draw[arr] (cust.east) -- node[lbl,above right,xshift=-3pt]{\msg{LOGOUT} or\\disconnect} (closed.north west);
+  \draw[arr] (admin.east) -- node[lbl,below right,xshift=-3pt]{\msg{LOGOUT} or\\disconnect} (closed.south west);
+  \draw[arr] (anon.east) -- node[lbl,above]{TCP disconnect} (closed.west);
 \end{tikzpicture}
 \vspace{2pt}
 \par\raggedright\footnotesize
-\labelrow{State rules:} \msg{SEARCH_FLIGHTS} and \msg{COMPARE_FLIGHTS} are allowed in \textbf{Anonymous}, \textbf{USER}, and \textbf{ADMIN}. Failed requests (\msg{E_...}) keep the current state. Online \textbf{USER} sessions also receive \msg{NOTIFY} pushes.
+\labelrow{While connected} Any role can search or compare flights. Only a signed-in customer receives \msg{NOTIFY}.\\[3pt]
+\labelrow{Session changes} Registration signs the customer in immediately. A guest who enters incorrect credentials stays anonymous. Logout closes the socket after the reply. A new connection starts anonymous.
 \end{frame}
 
 % Slide 5: Booking lifecycle state machine
@@ -126,7 +125,11 @@
 \hline
 \labelrow{Push} & Server-initiated \msg{NOTIFY} sets \msg{id} = \msg{null}, includes \msg{sessionId}, \msg{date}, and event payload in \msg{data}, and omits \msg{code}. Clients match replies by \msg{id} and dispatch pushes by \msg{type}; pushes receive no reply. \\
 \hline
-\labelrow{Field notation} & Tables describe \msg{data}. Omit an unused field marked \msg{?}. \msg{Type[]} means a JSON array whose items follow that type. \msg{[]} is an empty list and \texttt{\{\}} is an empty object. \\
+\labelrow{Optional field} & \msg{seatClass?} means the field may be omitted. In a search, omitting it selects Economy. To request Business, include \msg{"seatClass":"BUSINESS"}. \\
+\hline
+\labelrow{Array} & \msg{string[]} means an array of strings, for example \msg{"flightIds":["F1","F2"]}. An empty search result has \msg{"outbound":[]}. \\
+\hline
+\labelrow{Object} & \msg{Passenger[]} is an array of passenger objects. A command with no input fields, such as \msg{LOGOUT}, sends \msg{"data":{}}. \\
 \hline
 \end{tabularx}
 \end{frame}
@@ -178,7 +181,45 @@
 \end{tabular}
 \end{frame}
 
-% Slide 8: Account creation, sign-in and sign-out
+% Shared data types
+\begin{frame}{Shared data types}
+\footnotesize\renewcommand{\arraystretch}{1.15}
+\begin{tabularx}{\textwidth}{|p{2.65cm}|Y|}
+\hline
+\labelrow{Dates and money} & Dates are \msg{YYYY-MM-DD} strings. Replies echo the valid request timestamp, including its offset. Server-generated times use \msg{+07:00}. Fares are integer VND per passenger. \\
+\hline
+\labelrow{Seat and booking} & \msg{seatClass} is \msg{ECONOMY}, \msg{PREMIUM_ECONOMY}, or \msg{BUSINESS}. \msg{TicketStatus} is \msg{TICKETED}, \msg{CANCELLED}, or \msg{FLIGHT_CANCELLED}. \\
+\hline
+\labelrow{Passenger} & Object with three strings \msg{fullName}, \msg{dob} (\msg{YYYY-MM-DD}), and \msg{idNumber}. Use a distinct ID per passenger. \\
+\hline
+\labelrow{ComparisonRow} & Strings \msg{flightId}, \msg{airline}, \msg{departAt}, \msg{arriveAt}. Integers \msg{durationMin} and \msg{price}. \\
+\hline
+\labelrow{Flight} & All \msg{ComparisonRow} fields plus strings \msg{flightNo}, \msg{origin}, \msg{destination}, \msg{seatClass}, \msg{status}, and integer \msg{seatsLeft}. \\
+\hline
+\labelrow{TicketLeg} & A \msg{Flight} object with an extra \msg{legType} string. New purchases accept one \msg{OUTBOUND} leg. A TCP client can change an existing \msg{RETURN} leg on a migrated ticket. \\
+\hline
+\end{tabularx}
+\end{frame}
+
+% Protocol errors
+\begin{frame}{Protocol errors}
+\footnotesize\renewcommand{\arraystretch}{1.1}
+\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{3.6cm}|Y|Y|}
+\hline
+\labelrow{Condition} & \labelrow{Server reply} & \labelrow{Client action} \\
+\hline
+Malformed JSON or invalid UTF-8 & \msg{ERROR_RESP} with \msg{E_BAD_JSON}, \msg{id = null}, and \msg{data = {}}. & Fix encoding or JSON syntax and resend. \\
+\hline
+Well-formed command name the server does not recognize & The name with \msg{_RESP} appended, \msg{E_UNKNOWN_TYPE}, and the original \msg{id}. & Use a command from the catalog. \\
+\hline
+Invalid envelope & \msg{E_VALIDATION} with \msg{data.field}. The reply uses \msg{ERROR_RESP} if the command name is missing or malformed. & Fix the indicated field before retrying. \\
+\hline
+\mbox{Frame larger than 1 MiB} & \msg{ERROR_RESP} with \msg{E_VALIDATION} and \msg{data.field = frame}, then the server closes the connection. & Reconnect and send a smaller frame. \\
+\hline
+\end{tabularx}
+\end{frame}
+
+% Account creation, sign-in and sign-out
 \begin{frame}{Account creation, sign-in and sign-out}
 \footnotesize\renewcommand{\arraystretch}{1.1}
 \begin{tabularx}{\textwidth}{|p{1.75cm}|Y|Y|Y|}
@@ -191,14 +232,14 @@
 \hline
 \labelrow{Reply} & \msg{REGISTER_RESP} with \msg{userId}, \msg{username}, \msg{role = USER}, \msg{balance} & \msg{LOGIN_RESP} with \msg{userId}, \msg{username}, \msg{role} (\msg{USER} or \msg{ADMIN}). Only \msg{USER} gets \msg{balance}. & \msg{LOGOUT_RESP} with \texttt{\{\}} \\
 \hline
-\labelrow{Errors} & \msg{E_VALIDATION}, \msg{E_USERNAME_TAKEN}, \msg{E_ALREADY_LOGGED_IN} & \msg{E_VALIDATION}, \msg{E_BAD_CREDENTIALS}, \msg{E_ALREADY_LOGGED_IN} & \msg{E_NOT_AUTHENTICATED}, \msg{E_VALIDATION} \\
+\labelrow{Errors} & \msg{E_VALIDATION}, \msg{E_USERNAME_TAKEN} & \msg{E_VALIDATION}, \msg{E_BAD_CREDENTIALS} & \msg{E_NOT_AUTHENTICATED}, \msg{E_VALIDATION} \\
 \hline
 \labelrow{Storage and session} & Stores a random 16-byte salt and 32-byte hash. Opens a customer session. & Derives the hash with PBKDF2-HMAC-SHA256 and the stored salt (120,000 iterations). & Ends the session and closes the connection after the reply. \\
 \hline
 \end{tabularx}
 \end{frame}
 
-% Slide 9: Login flow
+% Login flow
 \begin{frame}{How the server verifies a password}
 \centering
 \begin{tikzpicture}[x=1cm,y=1.08cm,font=\footnotesize]
@@ -216,7 +257,7 @@
 \par\raggedright\footnotesize\labelrow{Credential check.} The server compares all 64 hex characters of the derived and stored hashes. An unknown username or a wrong password returns \msg{E_BAD_CREDENTIALS}. The client stays signed out.
 \end{frame}
 
-% Slide 10: Flight discovery and comparison
+% Flight discovery and comparison
 \begin{frame}{Flight discovery and comparison}
 \footnotesize\renewcommand{\arraystretch}{1.08}
 \begin{tabularx}{\textwidth}{|p{1.85cm}|Y|Y|}
@@ -225,13 +266,13 @@
 \hline
 \labelrow{Role / Auth} & Anyone (\msg{sessionId} is \msg{null} or a valid token) & Anyone (\msg{sessionId} is \msg{null} or a valid token) \\
 \hline
-\labelrow{Request} & \msg{origin}, \msg{destination} (airport codes), \msg{departDate} (\msg{YYYY-MM-DD}), \msg{passengers} (integer 1--1000), \msg{seatClass?} & \msg{flightIds} (2--5 distinct strings) and \msg{seatClass?} \\
+\labelrow{Request} & \msg{origin}, \msg{destination} (airport codes), \msg{departDate} (\msg{YYYY-MM-DD}), \msg{passengers} (integer $\geq 1$), \msg{seatClass?} & \msg{flightIds} (2--5 distinct strings) and \msg{seatClass?} \\
 \hline
 \labelrow{Reply} & \msg{outbound} (\msg{Flight[]}) lists options from origin to destination. & \msg{rows} (\msg{ComparisonRow[]}) follows the request's ID order. \msg{cheapestFlightId} and \msg{fastestFlightId} identify the lowest fare and shortest flight. \\
 \hline
-\labelrow{Errors} & \msg{E_VALIDATION}, \msg{E_NOT_AUTHENTICATED} & \msg{E_VALIDATION}, \msg{E_NOT_FOUND}, \msg{E_NOT_AUTHENTICATED} \\
+\labelrow{Errors} & \msg{E_VALIDATION} & \msg{E_VALIDATION}, \msg{E_NOT_FOUND} \\
 \hline
-\labelrow{Notes} & Each list contains future flights with enough seats, sorted by departure. An empty list still gives \msg{OK}. & Both commands default to \msg{ECONOMY} if \msg{seatClass} is omitted. Comparison ties use the first matching ID in the request. \\
+\labelrow{Notes} & A future flight matches when \msg{passengers} $\leq$ \msg{seatsLeft} in the requested cabin. Results follow departure order. An empty list gives \msg{OK}. & Both commands default to \msg{ECONOMY} if \msg{seatClass} is omitted. Comparison ties use the first matching ID in the request. \\
 \hline
 \end{tabularx}
 \end{frame}
@@ -239,24 +280,29 @@
 % Search response example
 \begin{frame}[fragile]{Search example for 15 January 2027}
 
-\small
-Search from Hanoi (HAN) to Ho Chi Minh City (SGN) for one Economy passenger.
+\footnotesize
+\labelrow{Request data} \quad \msg{SEARCH_FLIGHTS}
 \begin{verbatim}
 {"origin":"HAN","destination":"SGN","departDate":"2027-01-15",
  "passengers":1,"seatClass":"ECONOMY"}
 \end{verbatim}
-\medskip
-\begin{tabularx}{\textwidth}{lYYr}
-\toprule Flight ID & Departure & Arrival & Fare (VND)\\ \midrule
-\msg{HAN-SGN-AM-2027-01-15} & 08:00 & 10:10 & 1,650,000\\
-\msg{HAN-SGN-PM-2027-01-15} & 15:00 & 17:10 & 1,250,000\\ \bottomrule
-\end{tabularx}
-\medskip
-The reply carries these flights in \msg{data.outbound}. Each has 32 Economy seats on a fresh database.
+\labelrow{Reply data} \quad \msg{SEARCH_FLIGHTS_RESP} (\msg{OK}) \hfill No matches: \msg{{"outbound":[]}}
+\begin{verbatim}
+{"outbound":[
+  {"flightId":"HAN-SGN-AM-2027-01-15","airline":"Demo Air","flightNo":"DM104",
+   "departAt":"2027-01-15T08:00:00+07:00","arriveAt":"2027-01-15T10:10:00+07:00",
+   "origin":"HAN","destination":"SGN","durationMin":130,"price":1650000,
+   "seatClass":"ECONOMY","seatsLeft":32,"status":"SCHEDULED"},
+  {"flightId":"HAN-SGN-PM-2027-01-15","airline":"Demo Air","flightNo":"DM105",
+   "departAt":"2027-01-15T15:00:00+07:00","arriveAt":"2027-01-15T17:10:00+07:00",
+   "origin":"HAN","destination":"SGN","durationMin":130,"price":1250000,
+   "seatClass":"ECONOMY","seatsLeft":32,"status":"SCHEDULED"}
+]}
+\end{verbatim}
 \end{frame}
 
 % Direct purchase: BOOK_FLIGHT
-\begin{frame}{Direct purchase: \small\msg{BOOK_FLIGHT}}
+\begin{frame}[fragile]{Direct purchase: \small\msg{BOOK_FLIGHT}}
 \footnotesize\renewcommand{\arraystretch}{1.12}
 \begin{tabularx}{\textwidth}{|p{2.2cm}|Y|}
 \hline
@@ -271,6 +317,12 @@ The reply carries these flights in \msg{data.outbound}. Each has 32 Economy seat
 \labelrow{Notes} & \msg{paid} is the selected fare multiplied by the passenger count. The server saves the ticket and queues the ticket email. \\
 \hline
 \end{tabularx}
+\par\vspace{4pt}
+\labelrow{Example request data} \quad One Economy seat on the afternoon flight.
+\begin{verbatim}
+{"outboundFlightId":"HAN-SGN-PM-2027-01-15","seatClass":"ECONOMY",
+ "passengers":[{"fullName":"Demo Traveler","dob":"2000-02-29","idNumber":"DEMO1"}]}
+\end{verbatim}
 \end{frame}
 
 % Booking sequence
@@ -357,90 +409,15 @@ All three can return \msg{E_VALIDATION}, \msg{E_NOT_AUTHENTICATED}, \msg{E_FORBI
 \labelrow{CANCEL} uses the fields in the request row.
 \end{frame}
 
-% Shared data types
-\begin{frame}{Shared data types}
-\footnotesize\renewcommand{\arraystretch}{1.15}
-\begin{tabularx}{\textwidth}{|p{2.65cm}|Y|}
-\hline
-\labelrow{Dates and money} & Dates are \msg{YYYY-MM-DD} strings. Replies echo the valid request timestamp, including its offset. Server-generated times use \msg{+07:00}. Fares are integer VND per passenger. \\
-\hline
-\labelrow{Seat and booking} & \msg{seatClass} is \msg{ECONOMY}, \msg{PREMIUM_ECONOMY}, or \msg{BUSINESS}. \msg{TicketStatus} is \msg{TICKETED}, \msg{CANCELLED}, or \msg{FLIGHT_CANCELLED}. \\
-\hline
-\labelrow{Passenger} & Object with three strings \msg{fullName}, \msg{dob} (\msg{YYYY-MM-DD}), and \msg{idNumber}. Use a distinct ID per passenger. \\
-\hline
-\labelrow{ComparisonRow} & Strings \msg{flightId}, \msg{airline}, \msg{departAt}, \msg{arriveAt}. Integers \msg{durationMin} and \msg{price}. \\
-\hline
-\labelrow{Flight} & All \msg{ComparisonRow} fields plus strings \msg{flightNo}, \msg{origin}, \msg{destination}, \msg{seatClass}, \msg{status}, and integer \msg{seatsLeft}. \\
-\hline
-\labelrow{TicketLeg} & A \msg{Flight} object with an extra \msg{legType} string. New purchases accept one \msg{OUTBOUND} leg. A TCP client can change an existing \msg{RETURN} leg on a migrated ticket. \\
-\hline
-\end{tabularx}
-\end{frame}
-
-% Protocol errors
-\begin{frame}{Protocol errors}
-\footnotesize\renewcommand{\arraystretch}{1.1}
-\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{3.6cm}|Y|Y|}
-\hline
-\labelrow{Condition} & \labelrow{Server reply} & \labelrow{Client action} \\
-\hline
-Malformed JSON or invalid UTF-8 & \msg{ERROR_RESP} with \msg{E_BAD_JSON}, \msg{id = null}, and \msg{data = {}}. & Fix encoding or JSON syntax and resend. \\
-\hline
-Well-formed command name the server does not recognize & The name with \msg{_RESP} appended, \msg{E_UNKNOWN_TYPE}, and the original \msg{id}. & Use a command from the catalog. \\
-\hline
-Invalid envelope & \msg{E_VALIDATION} with \msg{data.field}. The reply uses \msg{ERROR_RESP} if the command name is missing or malformed. & Fix the indicated field before retrying. \\
-\hline
-\mbox{Frame larger than 1 MiB} & \msg{ERROR_RESP} with \msg{E_VALIDATION} and \msg{data.field = frame}, then the server closes the connection. & Reconnect and send a smaller frame. \\
-\hline
-\end{tabularx}
-\par\vspace{4pt}
-\msg{code/server/main.c} selects frame errors. \msg{code/server/handlers.c} selects command and business errors. Commands can also return \msg{E_INTERNAL} if the server cannot complete the request.
-\end{frame}
-
-% Appendix examples
-\begin{frame}[fragile]{Comparing the two departures over TCP}
-
-\small
-Send \msg{COMPARE_FLIGHTS} with both flight IDs in the desired order. Use Search flights in the terminal to get the IDs. Send the comparison command through a protocol client.
-\begin{verbatim}
-{"flightIds":["HAN-SGN-AM-2027-01-15","HAN-SGN-PM-2027-01-15"],
- "seatClass":"ECONOMY"}
-\end{verbatim}
-The afternoon flight costs 400,000 VND less. Both take 130 minutes, so the first ID wins the duration tie.
-\begin{verbatim}
-"cheapestFlightId": "HAN-SGN-PM-2027-01-15"
-"fastestFlightId":  "HAN-SGN-AM-2027-01-15"
-\end{verbatim}
-\end{frame}
-
-\begin{frame}[fragile]{Buying and retrieving a ticket}
-
-\small
-A customer starts with 5,000,000 VND. Buying the afternoon flight for one passenger leaves 3,750,000 VND.
-\begin{verbatim}
-{"outboundFlightId":"HAN-SGN-PM-2027-01-15","seatClass":"ECONOMY",
- "passengers":[{"fullName":"Demo Traveler","dob":"2000-02-29",
-                "idNumber":"DEMO1"}]}
-\end{verbatim}
-The server issues one code, such as \msg{T-0123456789abcdef}.
-\msg{GET_TICKET} accepts that code and returns the owner's ticket details, including passengers and fare.
-\medskip
-
-After a lost reply, sign in and check \textbf{My tickets}. Booking again creates a new request ID. A TCP client can replay a saved purchase by resending the same command, ID and data on the same account.
-\end{frame}
-
 \begin{frame}[fragile]{Notification payload example}
 \footnotesize
-A \msg{NOTIFY} push carries the event below in \msg{data}. Each \msg{GET_NOTIFICATIONS_RESP.data.notifications} item has those same fields plus its own \msg{date}.
+The server saves one event per affected active ticket. Signed-in customers receive new events as \msg{NOTIFY} frames on their TCP connection. After reconnecting, \textbf{View notifications} retrieves the saved history, including each event date.
 \begin{verbatim}
 {
-  "kind": "DELAY",
-  "ticketCode": "T-0123456789abcdef",
-  "flightNo": "DM104",
-  "message": "Flight DM104 was delayed.",
+  "kind": "DELAY", "ticketCode": "T-0123456789abcdef",
+  "flightNo": "DM104", "message": "Flight DM104 was delayed.",
   "newDepartAt": "2027-01-15T08:30:00+07:00",
-  "newArriveAt": "2027-01-15T10:40:00+07:00",
-  "delayMinutes": 30
+  "newArriveAt": "2027-01-15T10:40:00+07:00", "delayMinutes": 30
 }
 \end{verbatim}
 \renewcommand{\arraystretch}{1.1}
