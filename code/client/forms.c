@@ -6,6 +6,7 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,19 +19,17 @@ static bool read_input(const char *label, char *value, size_t capacity)
     return last_input == INPUT_OK;
 }
 
-static bool read_count(const char *prompt, int min, int max, int *result)
+static long long read_count(const char *prompt, long long max)
 {
     char answer[32], *end;
     while (read_input(prompt, answer, sizeof(answer))) {
         errno = 0;
-        long count = strtol(answer, &end, 10);
-        if (!errno && end != answer && !*end && count >= min && count <= max) {
-            *result = (int)count;
-            return true;
-        }
-        fprintf(stderr, "Enter a whole number from %d to %d.\n", min, max);
+        long long count = strtoll(answer, &end, 10);
+        if (!errno && end != answer && !*end && count >= 1 && count <= max) return count;
+        if (max == LLONG_MAX) fputs("Enter a positive whole number.\n", stderr);
+        else fprintf(stderr, "Enter a whole number from 1 to %lld.\n", max);
     }
-    return false;
+    return 0;
 }
 
 typedef struct { const char *label, *value; } Choice;
@@ -208,11 +207,13 @@ static bool search_step(Buffer *body, Form *form, int step)
     case 0: return ask_airport(body, "origin", "Origin airport:", NULL, form->origin);
     case 1: return ask_airport(body, "destination", "Destination airport:", form->origin, destination);
     case 2: return ask(body, "departDate", "Departure date (YYYY-MM-DD): ", false);
-    case 3:
-        if (!read_count("Passengers: ", 1, 1000, &form->count)) return false;
+    case 3: {
+        long long passengers = read_count("Passengers: ", LLONG_MAX);
+        if (!passengers) return false;
         buffer_member(body, "passengers");
-        buffer_format(body, "%d", form->count);
+        buffer_format(body, "%lld", passengers);
         return true;
+    }
     default: return ask_class(body);
     }
 }
@@ -236,7 +237,8 @@ static bool book_step(Buffer *body, const RecentResults *recent, Form *form, int
     case 0: return reference_member(body, "outboundFlightId", "Flight ID: ", recent->outbound);
     case 1: return ask_class(body);
     case 2:
-        if (!read_count("Passengers [1-9]: ", 1, 9, &form->count)) return false;
+        form->count = (int)read_count("Passengers [1-9]: ", 9);
+        if (!form->count) return false;
         buffer_member(body, "passengers");
         buffer_add(body, "[");
         return true;
@@ -268,10 +270,10 @@ static bool update_step(Buffer *body, const RecentResults *recent, Form *form, i
     if (step == *last) return confirm("Apply flight update?");
     if (step == *last - 1) return ask(body, "reason", "Reason (optional): ", true);
     if (form->update == &updates[0]) {
-        int delay;
-        if (!read_count("Delay in minutes: ", 1, 10080, &delay)) return false;
+        long long delay = read_count("Delay in minutes: ", 10080);
+        if (!delay) return false;
         buffer_member(body, "delayMinutes");
-        buffer_format(body, "%d", delay);
+        buffer_format(body, "%lld", delay);
         return true;
     }
     if (step == 2) return ask(body, "newDepartAt", "Departure (YYYY-MM-DDTHH:MM:SS+07:00): ", false);

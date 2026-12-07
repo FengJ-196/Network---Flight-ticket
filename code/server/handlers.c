@@ -301,7 +301,7 @@ static bool airport(const char *text)
 }
 
 static void search_leg(Request *request, const char *origin, const char *destination, long long day,
-                       int passengers, const char *class_name)
+                       long long passengers, const char *class_name)
 {
     Store *store = request->store;
     Buffer *out = &request->reply->data;
@@ -309,7 +309,7 @@ static void search_leg(Request *request, const char *origin, const char *destina
     Statement *row = store_query(store, "SELECT " FLIGHT_COLUMNS " FROM " FLIGHT_JOIN
         "WHERE f.origin=? AND f.destination=? AND f.depart>=? AND f.depart<? "
         "AND f.depart>? AND f.status<>'CANCELLED' AND i.class=? AND i.seats>=? ORDER BY f.depart,f.id",
-        "sstttsi", origin, destination, start, start + DAY_SECONDS, request->now, class_name, passengers);
+        "sstttst", origin, destination, start, start + DAY_SECONDS, request->now, class_name, passengers);
     buffer_add(out, "[");
     bool first = true;
     while (store_row(store, row)) {
@@ -333,8 +333,11 @@ static void search(Request *request)
     const char *date = text_field(request, "departDate", 10, false);
     long long depart_day;
     if (!time_date(date, &depart_day)) { invalid(request, "departDate"); return; }
-    int count;
-    if (!integer_field(request, "passengers", 1, 1000, &count)) return;
+    long long count;
+    if (!json_integer(request->doc, json_get(request->doc, request->data, "passengers"), &count) || count < 1) {
+        invalid(request, "passengers");
+        return;
+    }
     const char *class_name = seat_class(request, true);
     if (!class_name) return;
     buffer_add(&request->reply->data, "{\"outbound\":");

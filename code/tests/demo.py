@@ -74,7 +74,8 @@ def check(build, directory):
                                (flight, original))
                 db.commit()
         # Back across a menu, two airport fields, a password, and a passenger field.
-        lines = ["search", "\x1b", "search", "DAD", "\x1b", "HAN", "SGN", date, "1", "",
+        lines = ["search", "\x1b", "search", "DAD", "\x1b", "HAN", "SGN", date, "0", "1001", "",
+                 "search", "HAN", "SGN", date, "1", "",
                  "register", "unused", "\x1b", "terminal_user", "a",
                  "t@example.invalid", "book", pm, "", "1", "Wrong name", "\x1b",
                  "Demo Traveler", "123123213", "2001-02-29", "2099-01-01", "2000-02-29", "DEMO1",
@@ -82,6 +83,8 @@ def check(build, directory):
         cli = subprocess.run([build / "flight_client", "127.0.0.1", str(port)], cwd=directory,
                              input="\n".join(lines) + "\n", capture_output=True, text=True, timeout=30)
         assert cli.returncode == 0, cli.stderr
+        assert "Enter a positive whole number." in cli.stderr
+        assert "No matching flights." in cli.stdout
         assert cli.stdout.count("Enter a real date") == 3
         assert "Compare flights" not in cli.stdout
         assert "\n------------------\nServer response\n" in cli.stdout
@@ -105,6 +108,14 @@ def check(build, directory):
         booking = dict(outboundFlightId=am, seatClass="ECONOMY", passengers=[passenger])
         search = dict(origin="HAN", destination="SGN", departDate=date, passengers=1)
         assert "inbound" not in request("SEARCH_FLIGHTS", search)["data"]
+        for value in (0, -1, 1.5):
+            invalid_count = request("SEARCH_FLIGHTS", dict(search, passengers=value))
+            assert invalid_count["code"] == "E_VALIDATION" and invalid_count["data"]["field"] == "passengers"
+        business = dict(search, seatClass="BUSINESS", passengers=4)
+        assert [f["flightId"] for f in request("SEARCH_FLIGHTS", business)["data"]["outbound"]] == [am]
+        for value in (5, 1001, 2**32 + 1):
+            no_seats = request("SEARCH_FLIGHTS", dict(business, passengers=value))
+            assert no_seats["code"] == "OK" and no_seats["data"]["outbound"] == []
         assert request("SEARCH_FLIGHTS", dict(search, returnDate=date))["code"] == "E_VALIDATION"
         refused = request("BOOK_FLIGHT", dict(booking, returnFlightId=back))
         assert refused["code"] == "E_VALIDATION" and refused["data"]["field"] == "returnFlightId"
