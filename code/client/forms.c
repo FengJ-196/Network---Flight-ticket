@@ -38,8 +38,6 @@ typedef struct { const char *label, *value; } Choice;
 
 static const Choice seats[] = {{"Economy", "ECONOMY"}, {"Business", "BUSINESS"},
                                {"Premium Economy", "PREMIUM_ECONOMY"}};
-static const Choice statuses[] = {{"All tickets", ""}, {"Ticketed", "TICKETED"},
-                                  {"Cancelled by customer", "CANCELLED"}, {"Flight cancelled", "FLIGHT_CANCELLED"}};
 static const Choice updates[] = {{"Delay", "DELAY"}, {"Reschedule", "RESCHEDULE"}, {"Cancel flight", "CANCEL"}};
 static const Choice yes_no[] = {{"Yes", "y"}, {"No", "n"}};
 
@@ -282,7 +280,7 @@ static bool update_step(Buffer *body, const RecentResults *recent, Form *form, i
 
 bool fill_request(Action action, Buffer *body, const RecentResults *recent)
 {
-    if (action == LOGOUT || action == INBOX) return true;
+    if (action == LIST || action == LOGOUT || action == INBOX) return true;
     if (action == SEARCH) puts("Demo routes connect through Hanoi (HAN) or Ho Chi Minh City (SGN).");
     if (action == SEARCH || (action == BOOK && !recent->outbound.count)) show_demo_hint();
     if (action == BOOK) puts("Submitting the last passenger's identity number purchases the tickets using your balance.");
@@ -311,9 +309,6 @@ bool fill_request(Action action, Buffer *body, const RecentResults *recent)
         case BOOK:
             ok = book_step(body, recent, &form, step);
             last = 2 + form.count * 3;
-            break;
-        case LIST:
-            ok = choose_member(body, "status", "Ticket status:", statuses, COUNT_OF(statuses), 1);
             break;
         case UPDATE:
             if (step == 0) last = 1;

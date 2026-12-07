@@ -1,4 +1,4 @@
-"""Exercise the rebuilt terminal client and server: python code/tests/demo.py code/build/demo"""
+"""Exercise the rebuilt terminal client and server: python code/tests/demo.py code/build/shared-demo"""
 import json
 import os
 import re
@@ -134,10 +134,11 @@ def check(build, directory):
         assert request("BOOK_FLIGHT", booking, request_id)["data"] == bought["data"]
     with server(build, directory, port):
         reopened = subprocess.run([build / "flight_client", "127.0.0.1", str(port)], cwd=directory,
-                                  input="login\nwire_user\na\ntickets\n\nticket\n1\n0\n", capture_output=True, text=True, timeout=30)
+                                  input="login\nwire_user\na\ntickets\nticket\n1\n0\n", capture_output=True, text=True, timeout=30)
         assert reopened.returncode == 0, reopened.stderr
         code = bought["data"]["ticketCode"]
-        assert "Ticket code: " + code in reopened.stdout
+        assert "Ticket status:" not in reopened.stdout
+        assert f"Ticket code: {code} | Status: TICKETED" in reopened.stdout
         assert "1. " + code in reopened.stdout and '"ticketCode": "' + code + '"' in reopened.stdout
         assert pm not in reopened.stdout and "Demo Traveler" in reopened.stdout
         empty = subprocess.run([build / "flight_client", "127.0.0.1", str(port)], cwd=directory,

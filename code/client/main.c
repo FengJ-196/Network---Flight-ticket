@@ -151,14 +151,14 @@ static bool show_ticket_list(const Json *doc, int rows)
 {
     if (json_type(doc, rows) != JSON_ARRAY) return false;
     puts("My tickets");
-    if (json_first(doc, rows) == JSON_NONE) puts("No tickets match this status.");
+    if (json_first(doc, rows) == JSON_NONE) puts("This account has no saved tickets.");
     for (int row = json_first(doc, rows); row != JSON_NONE; row = json_next(doc, row)) {
         const char *ticket = json_text_field(doc, row, "ticketCode");
         const char *status = json_text_field(doc, row, "status"), *seat = json_text_field(doc, row, "seatClass");
         long long paid;
         if (!ticket || !status || !seat || !json_integer(doc, json_get(doc, row, "totalPaid"), &paid))
             return false;
-        printf("  Ticket code: %s | %s | %s | %lld VND\n", ticket, status, seat, paid);
+        printf("  Ticket code: %s | Status: %s | %s | %lld VND\n", ticket, status, seat, paid);
     }
     return true;
 }
