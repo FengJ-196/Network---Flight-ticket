@@ -57,7 +57,7 @@
 \begin{frame}{Client--server architecture and server logging}
 \centering
 \begin{tikzpicture}[x=1cm,y=1cm]
-  \node[archbox, text width=2.8cm] (client) at (0,0) {\textbf{PC B: Clients}\\Customer \& Admin\\Socket TX / RX};
+  \node[archbox, text width=2.8cm] (client) at (0,0) {\textbf{PC B: Clients}\\Customer \& Admin};
   \node[archbox, text width=3.2cm] (server) at (5.7,0) {\textbf{PC A: Server}\\Handles TCP requests\\and logs traffic};
   \node[archbox, text width=2.9cm] (db) at (11.2,0) {\textbf{SQLite}\\Users \& balances\\Flights \& tickets};
   \node[archbox, text width=2.9cm] (mail) at (11.2,-2.25) {\textbf{Gmail API}\\Sends e-ticket to\\registration address};
@@ -68,7 +68,7 @@
 \end{tikzpicture}
 \vspace{4pt}
 \par\raggedright\footnotesize
-The server automatically logs requests, replies and notifications to the console and \msg{flight.log}. Each entry identifies the socket endpoints. Logged payloads mask passwords and session tokens.
+The console and \msg{flight.log} show both endpoints and the full parsed message, including passwords and session IDs. Match \msg{SEARCH_FLIGHTS} to \msg{SEARCH_FLIGHTS_RESP} by their shared \msg{id}.
 \end{frame}
 
 % Slide 4: Connection and session state machine

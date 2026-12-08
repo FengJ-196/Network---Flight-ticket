@@ -8,9 +8,9 @@ Phạm Thanh Phong · 20235987
 
 - Each request carries type, id, sessionId, date and data.
 - A reply echoes the request ID and timestamp, including its UTC offset. A live notification has a null ID.
-- The traffic log shows both socket endpoints and masks passwords and session tokens.
+- The log shows both endpoints and all parsed fields, including passwords and session IDs.
 
-Presenter note: A request date ending in Z comes back with the same Z. The server uses +07:00 for timestamps it generates, including notification dates. Source: code/server/main.c.
+Presenter note: Match SEARCH_FLIGHTS to SEARCH_FLIGHTS_RESP by their shared id. A request date ending in Z comes back with the same Z. The server uses +07:00 for timestamps it generates, including notification dates. Source: code/server/main.c.
 
 ## UC01  Register an account
 
