@@ -23,16 +23,18 @@ static Mutex log_lock = MUTEX_INIT;
 static FILE *traffic_log;
 static unsigned connection_count;
 
-static const char *traffic_heading(const char *direction, const char *type)
+typedef enum { RECEIVED, SENT, SEND_FAILED, FRAME_TOO_LONG, CONNECTED, TIMED_OUT, DISCONNECTED } TrafficEvent;
+
+static const char *traffic_heading(TrafficEvent event, const char *type)
 {
-    if (!strcmp(direction, "RX") || !strcmp(direction, "RX_TOO_LONG")) return "REQUEST RECEIVED";
+    if (event == RECEIVED || event == FRAME_TOO_LONG) return "REQUEST RECEIVED";
     bool notification = type && !strcmp(type, "NOTIFY");
-    if (!strcmp(direction, "TX")) return notification ? "NOTIFICATION SENT" : "RESPONSE SENT";
-    if (!strcmp(direction, "TX_FAILURE")) return notification ? "NOTIFICATION SEND FAILED" : "RESPONSE SEND FAILED";
+    if (event == SENT) return notification ? "NOTIFICATION SENT" : "RESPONSE SENT";
+    if (event == SEND_FAILED) return notification ? "NOTIFICATION SEND FAILED" : "RESPONSE SEND FAILED";
     return NULL;
 }
 
-static void log_event(const Connection *connection, const char *direction, const char *type,
+static void log_event(const Connection *connection, TrafficEvent event, const char *type,
                       const char *code, size_t bytes, const Json *body)
 {
     char date[TIMESTAMP_SIZE];
@@ -42,15 +44,19 @@ static void log_event(const Connection *connection, const char *direction, const
         buffer_log_json(&compact, body, false);
         buffer_log_json(&pretty, body, true);
     }
-    bool sending = !strncmp(direction, "TX", 2);
-    bool receiving = !strncmp(direction, "RX", 2);
+    static const char *const labels[] = {
+        [RECEIVED] = "", [SENT] = "", [SEND_FAILED] = " SEND_FAILED", [FRAME_TOO_LONG] = " FRAME_TOO_LONG",
+        [CONNECTED] = " CONNECT", [TIMED_OUT] = " TIMEOUT", [DISCONNECTED] = " DISCONNECT"
+    };
+    bool sending = event == SENT || event == SEND_FAILED;
+    bool receiving = event == RECEIVED || event == FRAME_TOO_LONG;
     char metadata[320];
-    snprintf(metadata, sizeof(metadata), "%s <%s> %s %s <%s> %s %s type=%s code=%s bytes=%zu",
+    snprintf(metadata, sizeof(metadata), "%s <%s> %s %s <%s> %s%s type=%s code=%s bytes=%zu",
              date, sending ? "server" : "client", sending ? connection->server_address : connection->client_address,
              sending || receiving ? "->" : "<->", sending ? "client" : "server",
-             sending ? connection->client_address : connection->server_address, direction,
+             sending ? connection->client_address : connection->server_address, labels[event],
              type ? type : "-", code ? code : "-", bytes);
-    const char *heading = traffic_heading(direction, type);
+    const char *heading = traffic_heading(event, type);
 
     mutex_lock(&log_lock);
     if (heading) printf("\n----------------------\n%s\n", heading);
@@ -80,7 +86,7 @@ static bool send_frame(Connection *connection, const char *type, const char *cod
                 net_send(connection->socket, "\n", 1);
     Json doc = {0};
     bool parsed = !frame->failed && json_parse(&doc, frame->text, frame->length);
-    log_event(connection, sent ? "TX" : "TX_FAILURE", type, code, frame->length, parsed ? &doc : NULL);
+    log_event(connection, sent ? SENT : SEND_FAILED, type, code, frame->length, parsed ? &doc : NULL);
     json_free(&doc);
     return sent;
 }
@@ -134,7 +140,7 @@ static bool process_line(Connection *connection, const Buffer *line)
     if (!json_parse(&doc, line->text, line->length)) {
         json_free(&doc);
         Reply reply = {.code = "E_BAD_JSON", .message = "Malformed JSON or invalid UTF-8."};
-        log_event(connection, "RX", NULL, reply.code, line->length, NULL);
+        log_event(connection, RECEIVED, NULL, reply.code, line->length, NULL);
         return respond(connection, NULL, NULL, NULL, NULL, &reply);
     }
     const char *type = json_text_field(&doc, 0, "type");
@@ -155,7 +161,7 @@ static bool process_line(Connection *connection, const Buffer *line)
         if (!protocol_text(session_id, 1, SESSION_SIZE - 1)) session_id = NULL;
         if (!protocol_text(date, 1, 40) || !time_timestamp(date, &epoch)) date = NULL;
     }
-    log_event(connection, "RX", type, error_field ? reply.code : NULL, line->length, &doc);
+    log_event(connection, RECEIVED, type, error_field ? reply.code : NULL, line->length, &doc);
     if (!error_field)
         session_id = handle_request(&database, &connection->session, &doc, type, id, session_id, data, &reply);
     bool sent = respond(connection, type, id, session_id, date, &reply);
@@ -184,17 +190,17 @@ static void *serve_connection(void *argument)
     Connection *connection = argument;
     LineReader reader = {0};
     long long activity = monotonic_ms();
-    log_event(connection, "CONNECT", NULL, NULL, 0, NULL);
+    log_event(connection, CONNECTED, NULL, NULL, 0, NULL);
     for (;;) {
         long long now = monotonic_ms();
         if ((reader.started && now - reader.started > FRAME_DEADLINE_MS) || now - activity > IDLE_DEADLINE_MS) {
-            log_event(connection, "TIMEOUT", NULL, NULL, reader.line.length, NULL);
+            log_event(connection, TIMED_OUT, NULL, NULL, reader.line.length, NULL);
             break;
         }
         LineResult result = net_line(connection->socket, &reader, 250);
         if (result == LINE_READY) {
             if (monotonic_ms() - reader.started > FRAME_DEADLINE_MS) {
-                log_event(connection, "TIMEOUT", NULL, NULL, reader.line.length, NULL);
+                log_event(connection, TIMED_OUT, NULL, NULL, reader.line.length, NULL);
                 break;
             }
             if (!process_line(connection, &reader.line)) break;
@@ -202,13 +208,13 @@ static void *serve_connection(void *argument)
             activity = monotonic_ms();
         } else if (result == LINE_TOO_LONG) {
             Reply reply = {.code = "E_VALIDATION", .message = "Message exceeds the maximum frame size.", .field = "frame"};
-            log_event(connection, "RX_TOO_LONG", NULL, reply.code, reader.line.length, NULL);
+            log_event(connection, FRAME_TOO_LONG, NULL, reply.code, reader.line.length, NULL);
             respond(connection, NULL, NULL, NULL, NULL, &reply);
             break;
         } else if (result != LINE_AGAIN) break;
         if (!push_notifications(connection)) break;
     }
-    log_event(connection, "DISCONNECT", NULL, NULL, 0, NULL);
+    log_event(connection, DISCONNECTED, NULL, NULL, 0, NULL);
     buffer_free(&reader.line);
     net_close(connection->socket);
     free(connection);

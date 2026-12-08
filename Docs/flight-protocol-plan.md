@@ -163,10 +163,10 @@ SIMULATED in the result and must not claim actual email/SMS delivery.
 General server pipeline:
 
 ```text
-receive bytes → assemble frame → parse/validate envelope → log redacted receipt
+receive bytes → assemble frame → parse/validate envelope → log received message
 → check authentication/role → validate action payload → check ownership
 → dispatch handler → SQL transaction if needed → commit
-→ enqueue response → log redacted send result
+→ enqueue response → log outgoing message and send result
 ```
 
 Malformed, rejected, and failed messages are also logged with a safe reason.
@@ -251,10 +251,9 @@ minus live held/sold seats. Use transactions; do not trust client totals. Exact
 locking syntax and schema DDL depend on the selected SQL engine.
 
 Server logs: timestamp, direction, connection ID, authenticated user ID if any,
-request/event ID, action, byte count, redacted data, result/error and duration.
+request/event ID, action, byte count, full parsed payload, result/error and duration.
 Record SEND_ATTEMPT/SEND_SUCCESS/SEND_FAILURE separately; a successful local socket
-write does not mean the customer read it. Redact passwords, mock card fields,
-contact addresses and passenger personal data. Keep admin audit history in SQL.
+write does not mean the customer read it. Keep admin audit history in SQL.
 
 ## 3. Test specification
 

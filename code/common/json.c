@@ -408,14 +408,9 @@ void buffer_token(Buffer *buffer, const Json *doc, int token)
     }
 }
 
-static void render_json(Buffer *out, const Json *doc, int token, int depth, bool pretty, bool redact)
+static void render_json(Buffer *out, const Json *doc, int token, int depth, bool pretty)
 {
-    const char *key = json_key(doc, token);
     JsonType type = json_type(doc, token);
-    if (redact && key && (!strcmp(key, "password") || (!strcmp(key, "sessionId") && type != JSON_NULL))) {
-        buffer_string(out, "<redacted>");
-        return;
-    }
     if (type != JSON_OBJECT && type != JSON_ARRAY) {
         buffer_token(out, doc, token);
         return;
@@ -430,7 +425,7 @@ static void render_json(Buffer *out, const Json *doc, int token, int depth, bool
             buffer_string(out, json_key(doc, child));
             buffer_add(out, pretty ? ": " : ":");
         }
-        render_json(out, doc, child, depth + 1, pretty, redact);
+        render_json(out, doc, child, depth + 1, pretty);
     }
     if (pretty && !first) buffer_format(out, "\n%*s", depth * 2, "");
     buffer_add(out, type == JSON_OBJECT ? "}" : "]");
@@ -438,10 +433,10 @@ static void render_json(Buffer *out, const Json *doc, int token, int depth, bool
 
 void buffer_pretty(Buffer *out, const Json *doc, int token, int depth)
 {
-    render_json(out, doc, token, depth, true, false);
+    render_json(out, doc, token, depth, true);
 }
 
 void buffer_log_json(Buffer *out, const Json *doc, bool pretty)
 {
-    render_json(out, doc, 0, 0, pretty, true);
+    render_json(out, doc, 0, 0, pretty);
 }

@@ -429,8 +429,8 @@ For idempotent retries, return stored results before re-running state-dependent
 checks. Do not expose account-specific business details before ownership checks.
 Never expose SQL errors, passwords, full card fields or internal stack traces.
 
-Server logs record received/sent/rejected message metadata with redacted payloads;
-admin business audit records are persisted in SQL. Log attempted sends separately
+Server logs record message metadata and the full payload of each parsed message.
+Admin business audit records are persisted in SQL. Log attempted sends separately
 from completed socket writes. Never equate a socket write with user acknowledgement.
 
 ## Deriving the protocol and tests

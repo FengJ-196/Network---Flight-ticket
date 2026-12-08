@@ -232,5 +232,17 @@ void run_demo(void)
     expect_sql(query,"CANCELLED"); expect_sql("PRAGMA foreign_key_check",NULL);
     db_close();
     disconnect();
+    Buffer log = read_text("flight.log"), console = read_text("server.out");
+    format(match, sizeof(match), "-> <server> 127.0.0.1:%s type=LOGIN ", port);
+    CHECK(strstr(log.text, match) && strstr(console.text, match));
+    CHECK(strstr(log.text, " type=LOGIN_RESP ") && strstr(console.text, " type=LOGIN_RESP "));
+    CHECK(!strstr(log.text, " TX type=") && !strstr(console.text, " TX type="));
+    CHECK(session[0]);
+    format(match, sizeof(match), "\"sessionId\":\"%s\"", session);
+    CHECK(strstr(log.text, match) && strstr(log.text, "\"password\":\"a\""));
+    format(match, sizeof(match), "\"sessionId\": \"%s\"", session);
+    CHECK(strstr(console.text, match) && strstr(console.text, "\"password\": \"a\""));
+    buffer_free(&log);
+    buffer_free(&console);
     puts("Passed terminal, protocol, booking, inventory, replay, restart and cancellation.");
 }
