@@ -25,6 +25,7 @@ void net_stop(void);
 Socket net_listen(const char *address, const char *port);
 Socket net_connect(const char *address, const char *port);
 Socket net_accept(Socket listener);
+int net_wait_readable(Socket socket, int milliseconds);
 enum { NET_ENDPOINT_SIZE = 32 }; /* IPv4 address, colon, port and terminator. */
 void net_endpoint(Socket socket, bool peer, char result[NET_ENDPOINT_SIZE]);
 void net_shutdown(Socket socket);

@@ -1,0 +1,27 @@
+#include "demo.h"
+
+const Airport vietnam_airports[AIRPORT_COUNT] = {
+    {"HAN", "Hanoi - Noi Bai"},
+    {"SGN", "Ho Chi Minh City - Tan Son Nhat"},
+    {"DAD", "Da Nang"},
+    {"BMT", "Buon Ma Thuot"},
+    {"CAH", "Ca Mau"},
+    {"CXR", "Nha Trang - Cam Ranh"},
+    {"VCA", "Can Tho"},
+    {"HPH", "Hai Phong - Cat Bi"},
+    {"VCL", "Chu Lai"},
+    {"VCS", "Con Dao"},
+    {"DIN", "Dien Bien Phu"},
+    {"VDH", "Dong Hoi"},
+    {"DLI", "Da Lat - Lien Khuong"},
+    {"HUI", "Hue - Phu Bai"},
+    {"UIH", "Quy Nhon - Phu Cat"},
+    {"PQC", "Phu Quoc"},
+    {"PXU", "Pleiku"},
+    {"VKG", "Rach Gia"},
+    {"THD", "Thanh Hoa - Tho Xuan"},
+    {"TBB", "Tuy Hoa"},
+    {"VDO", "Quang Ninh - Van Don"},
+    {"VII", "Vinh"},
+    {"LTH", "Dong Nai - Long Thanh"},
+};

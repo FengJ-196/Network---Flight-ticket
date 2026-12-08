@@ -1,5 +1,6 @@
 #include "handlers.h"
 #include "demo.h"
+#include "gmail.h"
 #include "mail.h"
 #include "protocol.h"
 #include "timeutil.h"
@@ -246,6 +247,7 @@ static void accept_client(Socket socket)
 
 int main(int argc, char **argv)
 {
+    if (argc >= 2 && !strncmp(argv[1], "--gmail-", 8)) return gmail_command(argc, argv);
     if (argc >= 2 && strcmp(argv[1], "--init-db") == 0) {
         if (argc != 3) {
             fprintf(stderr, "Usage: %s --init-db database\n", argv[0]);

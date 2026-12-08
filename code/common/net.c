@@ -155,8 +155,11 @@ bool net_send(Socket socket, const char *data, size_t length)
     return true;
 }
 
-static int wait_readable(Socket socket, int milliseconds)
+int net_wait_readable(Socket socket, int milliseconds)
 {
+#ifndef _WIN32
+    if (socket < 0 || socket >= FD_SETSIZE) return -1;
+#endif
     fd_set sockets;
     FD_ZERO(&sockets);
     FD_SET(socket, &sockets);
@@ -188,7 +191,7 @@ LineResult net_line(Socket socket, LineReader *reader, int wait_ms)
         }
         long long remaining = deadline - monotonic_ms();
         if (remaining <= 0) return LINE_AGAIN;
-        int ready = wait_readable(socket, (int)remaining);
+        int ready = net_wait_readable(socket, (int)remaining);
         if (ready < 0 && interrupted()) continue;
         if (ready < 0) return LINE_ERROR;
         if (ready == 0) return LINE_AGAIN;
