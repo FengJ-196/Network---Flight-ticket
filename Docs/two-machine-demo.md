@@ -85,6 +85,7 @@ You should have **two different addresses**. An address starting with `169.254.`
 2. Return to the **ordinary host PowerShell in the repository root** from step 1. Stop any other FlightTicket server using this database, then start the server from the standard runtime directory. The executable and database paths are resolved before starting, so there is no need to count how many directories to go back:
 
    ```powershell
+   Set-Location -LiteralPath (git rev-parse --show-toplevel)
    $serverIP = Read-Host 'IPv4 address of the server laptop'
    $serverExe = (Resolve-Path .\code\build\shared-demo\flight_server.exe).Path
    New-Item -ItemType Directory -Force .\code\runtime | Out-Null

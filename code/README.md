@@ -7,6 +7,7 @@ Open two PowerShell terminals in the repository root (the folder containing `cod
 **Terminal 1 — server**
 
 ```powershell
+Set-Location -LiteralPath (git rev-parse --show-toplevel)
 New-Item -ItemType Directory -Force .\code\runtime | Out-Null
 cd .\code\runtime
 ..\build\shared-demo\flight_server.exe 127.0.0.1 9000 flight.db
@@ -122,6 +123,7 @@ Open PowerShell in the **repository root** (the folder containing `code`). These
 **Initialize or upgrade** a database and keep its existing users, tickets and balances. Stop the demo server first, then run:
 
 ```powershell
+Set-Location -LiteralPath (git rev-parse --show-toplevel)
 New-Item -ItemType Directory -Force .\code\runtime | Out-Null
 .\code\build\shared-demo\flight_server.exe --init-db .\code\runtime\flight.db
 ```
@@ -130,6 +132,7 @@ New-Item -ItemType Directory -Force .\code\runtime | Out-Null
 
 ```powershell
 $ErrorActionPreference = 'Stop'
+Set-Location -LiteralPath (git rev-parse --show-toplevel)
 New-Item -ItemType Directory -Force .\code\runtime | Out-Null
 $server = (Resolve-Path -LiteralPath '.\code\build\shared-demo\flight_server.exe').Path
 $db = Join-Path (Resolve-Path -LiteralPath '.\code\runtime').Path 'flight.db'
@@ -143,6 +146,7 @@ To run the newly initialized database, open two terminals at the repository root
 
 ```powershell
 # Terminal 1
+Set-Location -LiteralPath (git rev-parse --show-toplevel)
 cd .\code\runtime
 ..\build\shared-demo\flight_server.exe 127.0.0.1 9000 flight.db
 ```
@@ -218,12 +222,7 @@ OAuth authorization is stored outside the checkout in `%LOCALAPPDATA%\FlightTick
 ```
 
 3. Choose the intended sending Gmail account in the browser. On Google's consent screen, select the permission to **send email on your behalf**, then continue. The server saves the authorization in your user profile. PowerShell prints the link if you need to open it manually.
-4. Start the rebuilt C server from the directory containing your demo database. For `code/runtime/` on Windows, run the following commands from the repository root.
-
-```powershell
-cd .\code\runtime
-..\build\shared-demo\flight_server.exe 127.0.0.1 9000 flight.db
-```
+4. Start the server using the commands under [Start the server and client on Windows](#start-the-server-and-client-on-windows).
 
 The worker refreshes its access token as needed and picks up pending jobs once the initial authorization is saved. Expired or rejected authorization pauses delivery and leaves the current job queued. To renew authorization, run `.\code\build\shared-demo\flight_server.exe --gmail-authorize --open` from the repository root and restart the server. Other delivery failures are retried up to five total attempts.
 

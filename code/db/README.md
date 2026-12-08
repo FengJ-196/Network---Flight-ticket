@@ -9,6 +9,7 @@ On Windows, open PowerShell in the repository root (the directory containing `co
 **Terminal 1 — build and start the server**
 
 ```powershell
+Set-Location -LiteralPath (git rev-parse --show-toplevel)
 New-Item -ItemType Directory -Force .\code\build | Out-Null
 gcc -std=c11 -Wall -Wextra code/build.c -o code/build/flight_build.exe -lbcrypt
 .\code\build\flight_build.exe

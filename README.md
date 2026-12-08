@@ -29,9 +29,10 @@ Set this up on the machine that runs `flight_server.exe`. FlightTicket saves the
 
 Open two PowerShell terminals in `FlightTicket`, the folder containing `code`. On a fresh checkout, [build the executables first](code/README.md#build-on-windows).
 
-**Terminal 1 (server)** Change into the runtime directory so the database and log are created there.
+**Terminal 1 (server)** Run this block from any folder inside the Git checkout, including a terminal already in `code/runtime`. The first line returns PowerShell to the project root.
 
 ```powershell
+Set-Location -LiteralPath (git rev-parse --show-toplevel)
 New-Item -ItemType Directory -Force .\code\runtime | Out-Null
 cd .\code\runtime
 ..\build\shared-demo\flight_server.exe 127.0.0.1 9000 flight.db
