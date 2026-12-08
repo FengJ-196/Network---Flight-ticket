@@ -7,12 +7,13 @@ This demonstrates communication between two operating systems with separate netw
 ## 1. Build the programs on the server laptop
 
 1. Open File Explorer in your **FlightTicket repository root**, where you can see the `code` and `Docs` folders. Type `powershell` in the Explorer address bar and press Enter. This starts PowerShell in the right directory, even if your previous terminal was deep inside `runtime`.
-2. Run the block below. If both programs already exist and are current, you can skip the two CMake commands. For a fresh build you need CMake, MinGW-w64 GCC and `mingw32-make` available in this shell. [Project build instructions](../code/README.md#build-on-windows)
+2. Run the block below. If both programs already exist and are current, you can skip the build. For a fresh build you need MinGW-w64 GCC available in this shell. [Project build instructions](../code/README.md#build-on-windows)
 
    ```powershell
-   Test-Path .\code\CMakeLists.txt
-   cmake -S code -B code/build/shared-demo -G 'MinGW Makefiles' -DCMAKE_BUILD_TYPE=Release
-   cmake --build code/build/shared-demo --parallel
+   Test-Path .\code\build.c
+   New-Item -ItemType Directory -Force .\code\build | Out-Null
+   gcc -std=c11 -Wall -Wextra code/build.c -o code/build/flight_build.exe -lbcrypt
+   .\code\build\flight_build.exe
    Get-Item .\code\build\shared-demo\flight_server.exe, .\code\build\shared-demo\flight_client.exe
    ```
 
@@ -128,7 +129,8 @@ You should have **two different addresses**. An address starting with `169.254.`
 2. In the server terminal find `SEARCH_FLIGHTS`. The incoming line should identify the actual client IP and its temporary port. The outgoing line should show the endpoints reversed. For example:
 
    ```text
-   <client> 192.168.1.35:53142 -> <server> 192.168.1.20:9001 RX
+   <client> 192.168.1.35:53142 -> <server> 192.168.1.20:9001 type=SEARCH_FLIGHTS
+   <server> 192.168.1.20:9001 -> <client> 192.168.1.35:53142 type=SEARCH_FLIGHTS_RESP
    ```
 
    Your client port will vary. Match the JSON `id` in the request and reply. Point out the route and flight IDs in the reply, then show those same results inside the VM.

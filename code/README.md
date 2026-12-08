@@ -40,7 +40,7 @@ The TCP server implements 13 requests and the live `NOTIFY` message. The ticket 
 | Directory | Contents |
 | --- | --- |
 | `client/` | Interactive prompts, request correlation, live notifications, and on-screen tickets |
-| `server/` | TCP listener, request handlers, SQLite storage, TX/RX logging, and Gmail delivery worker |
+| `server/` | TCP listener, request handlers, SQLite storage, traffic logging, and Gmail delivery worker |
 | `common/` | TCP framing, JSON, timestamps, and password and token primitives |
 
 ## Ticket operations
@@ -76,7 +76,7 @@ The fixed timetable runs from **2027-01-01 through 2027-02-28** in Vietnam time.
 
 The full baseline starts on December 5, 2026. It includes six additional daily Hanoi and Ho Chi Minh City services through January 3, 2027. Everyone who builds the same migrations starts with the same dates, flight IDs, fares and seats. Restarts preserve sales and flight updates.
 
-The terminal client uses a [catalog of 23 passenger airports](common/airports.csv). It covers Vietnam's 22 established passenger airports plus Long Thanh (LTH) for the upcoming schedule. Long Thanh demo service to Hanoi starts on December 24, 2026, its announced opening date. [Vietnam aeronautical information publication](https://aim.vatm.vn/images/stories/vnaic.vn/SanPhamDichVu/AIPVietNam/AIP/2025-10-02-AIRAC/pdf/VV-amdt-en-GB.pdf#page=86) and [Vietnam Airlines Long Thanh operating plan](https://spirit.vietnamairlines.com/bay-cao-khat-vong/chuyen-dong-24-7/vietnam-airlines-chu-dong-chuan-bi-cac-dieu-kien-khai-thac-tai-san-bay-long-thanh.html)
+The terminal client uses a [catalog of 23 passenger airports](common/airports.c). It covers Vietnam's 22 established passenger airports plus Long Thanh (LTH) for the upcoming schedule. Long Thanh demo service to Hanoi starts on December 24, 2026, its announced opening date. [Vietnam aeronautical information publication](https://aim.vatm.vn/images/stories/vnaic.vn/SanPhamDichVu/AIPVietNam/AIP/2025-10-02-AIRAC/pdf/VV-amdt-en-GB.pdf#page=86) and [Vietnam Airlines Long Thanh operating plan](https://spirit.vietnamairlines.com/bay-cao-khat-vong/chuyen-dong-24-7/vietnam-airlines-chu-dong-chuan-bi-cac-dieu-kien-khai-thac-tai-san-bay-long-thanh.html)
 
 Vietnam Airlines offers **Economy, Premium Economy and Business** on domestic services. Cabin availability depends on aircraft configuration. In the demo, morning HAN to SGN and SGN to HAN services have all three cabins. Afternoon and regional Demo Air flights offer Economy. [Vietnam Airlines domestic cabin announcement](https://enews.vietnamairlines.com/2025/01/san-pham-premium-economy-noi-dia-en/) and [Vietnam Airlines aircraft and cabin guide](https://www.vietnamairlines.com/vn/en/experience)
 
@@ -94,14 +94,26 @@ For each new account, the server generates a random 16-byte salt and derives a 3
 
 ## Build on Windows
 
-Run both commands from the repository root with CMake, MinGW-w64 GCC, and `mingw32-make` on `PATH`.
+From the repository root, compile the build driver with MinGW-w64 GCC and run it. Recompile the driver when `code/build.c` or its checksum header changes.
 
 ```powershell
-cmake -S code -B code/build/shared-demo -G 'MinGW Makefiles' -DCMAKE_BUILD_TYPE=Release
-cmake --build code/build/shared-demo --parallel
+New-Item -ItemType Directory -Force .\code\build | Out-Null
+gcc -std=c11 -Wall -Wextra code/build.c -o code/build/flight_build.exe -lbcrypt
+.\code\build\flight_build.exe
 ```
 
-The executables use Windows Winsock, BCrypt, and `winsqlite3.dll` on Windows 10 or later. For a POSIX build, install a C compiler, CMake, and the SQLite and OpenSSL development libraries, then run `cmake -S code -B code/build/posix` and `cmake --build code/build/posix`.
+On subsequent builds run `.\code\build\flight_build.exe`. To rebuild and run all offline C integration tests, append `test`. Windows uses Winsock, BCrypt, WinHTTP and the system SQLite library.
+
+On POSIX, install a C11 compiler and the development libraries for SQLite, OpenSSL and libcurl. From the repository root run
+
+```sh
+mkdir -p code/build
+cc -std=c11 -Wall -Wextra code/build.c -o code/build/flight_build -lcrypto
+./code/build/flight_build
+./code/build/flight_build test
+```
+
+The POSIX executables are in `code/build/posix`.
 
 ## Initialize or reset the demo database
 
@@ -186,26 +198,26 @@ New purchases and the most recent **My tickets** result supply numbered ticket c
 
 To demonstrate insufficient funds on a fresh account, book the morning Hanoi to Ho Chi Minh City flight above for four Economy travelers with distinct identity numbers. The total is 6,600,000 VND, a shortfall of 1,600,000 VND. To demonstrate an unavailable cabin, request Business on the afternoon outbound. To demonstrate limited seats, request five Business seats on the morning outbound (four initially available). A failed purchase leaves the balance and seats intact.
 
-The terminal client places server responses and live notifications between `------------------` lines to separate them from your input. The server terminal displays requests, responses and outgoing notifications in dashed blocks with indented JSON. The header shows the actual endpoints of the accepted TCP socket. For example, `<client> 127.0.0.1:53142 -> <server> 127.0.0.1:9000 RX` identifies a request from client port 53142 to server port 9000. Replies and outgoing notifications show the reverse direction. The operating system normally chooses the client port when it connects. The JSON `id` pairs a request with its reply.
+The terminal client places server responses and live notifications between `------------------` lines to separate them from your input. The server terminal displays requests, responses and outgoing notifications in dashed blocks with indented JSON. The header shows the actual endpoints of the accepted TCP socket. For example, `<client> 127.0.0.1:53142 -> <server> 127.0.0.1:9000 type=SEARCH_FLIGHTS` identifies a request from client port 53142 to server port 9000. Replies and outgoing notifications show the reverse direction. The operating system normally chooses the client port when it connects. The JSON `id` pairs a request with its reply.
 
-Each parsed request, including login and registration, shows the received JSON envelope and its `data` fields. The server writes the same content on one line per event in `flight.log`. Passwords and non-null session IDs appear as `<redacted>` in both outputs. Malformed or incomplete frames have metadata only. The byte count describes the original frame before formatting. Existing log entries keep their original format.
+Replies use the request type followed by `_RESP`, for example `SEARCH_FLIGHTS_RESP`. Server-initiated notifications use `NOTIFY`. Both the terminal and `flight.log` show all field values from parsed messages, including passwords and session IDs. The file stores one line per event. Malformed or incomplete frames have metadata only. The byte count describes the original frame before formatting.
 
 For a two-PC demo, pass `0.0.0.0` as the server bind address and connect the client to the server PC's LAN IPv4 address. Allow the chosen TCP port through the server firewall. The protocol uses plain TCP with UTF-8 JSON lines, including the login request fields. Use demo accounts on the lab network. Run one server process per database.
 
 ## E-ticket email with Gmail OAuth
 
-The C server stores an email job in the purchase transaction. Its Node.js 20+ helper sends mail through the Gmail API using the `gmail.send` scope. Google also supplies the authorized account's verified email address for the sender field.
+The C server stores an email job in the purchase transaction. Its C mail worker sends mail through the Gmail API using the `gmail.send` scope. Google also supplies the authorized account's verified email address for the sender field.
 
-OAuth authorization is stored outside the checkout in `%LOCALAPPDATA%\FlightTicket\gmail-oauth.json` on Windows, or `$XDG_CONFIG_HOME/FlightTicket/gmail-oauth.json` on POSIX (`~/.config/FlightTicket/gmail-oauth.json` by default). You can override the path with `FLIGHT_GMAIL_PROFILE` in the environment used by the server and authorization helper. Point it to a private location outside the checkout. Each developer authorizes their own sending account locally.
+OAuth authorization is stored outside the checkout in `%LOCALAPPDATA%\FlightTicket\gmail-oauth.json` on Windows, or `$XDG_CONFIG_HOME/FlightTicket/gmail-oauth.json` on POSIX (`~/.config/FlightTicket/gmail-oauth.json` by default). You can override the path with `FLIGHT_GMAIL_PROFILE` in the environment used by the server and server. Point it to a private location outside the checkout. Each developer authorizes their own sending account locally.
 
 1. Enable the [Gmail API](https://console.cloud.google.com/apis/library/gmail.googleapis.com) for the same Google Cloud project as the [Desktop app OAuth client](https://console.cloud.google.com/auth/clients). If the app is External and in Testing, add the sending Gmail account under [Audience → Test users](https://console.cloud.google.com/auth/audience). Google expires this testing authorization after seven days. [Google Auth Platform audience settings](https://support.google.com/cloud/answer/15549945)
-2. Download the Desktop client's JSON and keep it outside the checkout. From the repository root, pass its local path to the authorization helper.
+2. Download the Desktop client's JSON and keep it outside the checkout. From the repository root, pass its local path to the server.
 
 ```powershell
-node .\code\server\gmail.mjs authorize 'C:\path\to\client_secret.json' --open
+.\code\build\shared-demo\flight_server.exe --gmail-authorize 'C:\path\to\client_secret.json' --open
 ```
 
-3. Choose the intended sending Gmail account in the browser. On Google's consent screen, select the permission to **send email on your behalf**, then continue. The helper saves the authorization in your user profile. PowerShell prints the link if you need to open it manually.
+3. Choose the intended sending Gmail account in the browser. On Google's consent screen, select the permission to **send email on your behalf**, then continue. The server saves the authorization in your user profile. PowerShell prints the link if you need to open it manually.
 4. Start the rebuilt C server from the directory containing your demo database. For `code/runtime/` on Windows, run the following commands from the repository root.
 
 ```powershell
@@ -213,9 +225,9 @@ cd .\code\runtime
 ..\build\shared-demo\flight_server.exe 127.0.0.1 9000 flight.db
 ```
 
-The worker refreshes its access token as needed and picks up pending jobs once the initial authorization is saved. Expired or rejected authorization pauses delivery and leaves the current job queued. To renew authorization, run `node .\code\server\gmail.mjs authorize --open` from the repository root and restart the server. Other delivery failures are retried up to five total attempts.
+The worker refreshes its access token as needed and picks up pending jobs once the initial authorization is saved. Expired or rejected authorization pauses delivery and leaves the current job queued. To renew authorization, run `.\code\build\shared-demo\flight_server.exe --gmail-authorize --open` from the repository root and restart the server. Other delivery failures are retried up to five total attempts.
 
-To migrate an existing authorization, run the helper with `migrate` from the working directory containing `google-oauth-client.json` and `gmail-oauth-token.json`. The command preserves an existing user profile. After moving the authorization to the profile, you can remove the old copies. The repository also ignores the expected credential filenames and the entire `code/runtime/` directory.
+To migrate an existing authorization, run the server executable with `--gmail-migrate` from the working directory containing `google-oauth-client.json` and `gmail-oauth-token.json`. The command preserves an existing user profile. After moving the authorization to the profile, you can remove the old copies. The repository also ignores the expected credential filenames and the entire `code/runtime/` directory.
 
 A `SENT` job means Gmail returned a message ID. Verify actual receipt in the destination inbox by searching for the ticket code shown by the client.
 

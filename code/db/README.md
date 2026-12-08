@@ -4,13 +4,14 @@ Build the same Git revision on both machines. The server embeds the [versioned S
 
 ## Start from a fresh checkout
 
-On Windows, open PowerShell in the repository root (the directory containing `code`). Have CMake, MinGW-w64 GCC and `mingw32-make` on your PATH.
+On Windows, open PowerShell in the repository root (the directory containing `code`). Have MinGW-w64 GCC on your PATH.
 
 **Terminal 1 — build and start the server**
 
 ```powershell
-cmake -S code -B code/build/shared-demo -G 'MinGW Makefiles' -DCMAKE_BUILD_TYPE=Release
-cmake --build code/build/shared-demo --parallel
+New-Item -ItemType Directory -Force .\code\build | Out-Null
+gcc -std=c11 -Wall -Wextra code/build.c -o code/build/flight_build.exe -lbcrypt
+.\code\build\flight_build.exe
 New-Item -ItemType Directory -Force .\code\runtime | Out-Null
 cd .\code\runtime
 ..\build\shared-demo\flight_server.exe 127.0.0.1 9000 flight.db
@@ -54,17 +55,17 @@ Together these yield **14,552 flights** and **15,016 cabin inventory rows** on a
 3. Register a customer, then book one Economy seat on `HAN-SGN-PM-2027-01-02`. A new customer pays **1,250,000 VND** and has **3,750,000 VND** left. Repeat the search to see **31 seats** on that flight.
 4. Exit the client, stop the server, and restart it against the same `flight.db`. Sign in, select **View ticket details**, and verify the same code. Search again to verify the seat count remains **31**.
 
-From the repository root, you can also inspect a local installation with Python 3 and a read-only query:
+If the SQLite CLI is installed, inspect the local demo database read-only from the repository root.
 
 ```powershell
-python -c "import sqlite3; db=sqlite3.connect('file:code/runtime/flight.db?mode=ro', uri=True); print(db.execute('SELECT version,name FROM schema_migrations ORDER BY version').fetchall()); print(db.execute('SELECT (SELECT count(*) FROM flights),(SELECT count(*) FROM inventory)').fetchone())"
+sqlite3 -readonly code/runtime/flight.db "SELECT version,name FROM schema_migrations ORDER BY version"
+sqlite3 -readonly code/runtime/flight.db "SELECT (SELECT count(*) FROM flights),(SELECT count(*) FROM inventory)"
 ```
 
-To run the automated clean-install, upgrade and booking checks, use these commands from the repository root. The tests create their own temporary databases.
+Run the offline C migration, booking and Gmail tests against temporary databases with the build driver.
 
 ```powershell
-python -B code/tests/migrations.py code/build/shared-demo
-python -B code/tests/demo.py code/build/shared-demo
+.\code\build\flight_build.exe test
 ```
 
 ## Add a migration
